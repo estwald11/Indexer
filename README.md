@@ -9,6 +9,10 @@ at least once**. What is meant to survive is the shape: the stage boundaries, th
 types that cross them, the content-addressed caching underneath them, and the
 evaluation harness that decides whether a replacement was an improvement.
 
+Indexer is the index layer of **[Project-Agent](https://github.com/estwald11/Project-Agent)**: a project folder
+opened in Claude Desktop, whose sources are indexed here and served to the agent with `indexer mcp`, and whose
+flow from start to finish is drawn by [grafo-di-flusso](https://github.com/estwald11/grafo-di-flusso).
+
 ```
 parse -> segment -> enrich -> index      (ingestion, paid once)
 route -> retrieve -> fuse -> rerank      (query, paid forever)
