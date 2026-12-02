@@ -43,7 +43,8 @@ office = ["python-docx>=1.1", "openpyxl>=3.1", "pypdf>=4.0"]
 # router. Structured outputs and server-side refusal fallbacks need a recent SDK.
 llm = ["anthropic"]
 # The agent tools over the Model Context Protocol: `indexer mcp CONFIG`.
-mcp = ["mcp>=1.2"]
+# Below 2: mcp_server.py imports FastMCP, which mcp 2.x renamed to MCPServer.
+mcp = ["mcp>=1.2,<2"]
 
 [project.scripts]
 indexer = "indexer.cli:main"
