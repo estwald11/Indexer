@@ -1,5 +1,58 @@
 # indexer
 
+**Uno strumento di indicizzazione plug and play: si sceglie una cartella con una grossa mole di dati e si ottiene
+un unico file indice offline, che gli agent (Claude Code, Claude Desktop o qualunque client MCP) usano per trovare
+informazioni in modo veloce e preciso, con la fonte citata.**
+
+```
+ cartella di dati  ──▶  indicizza.bat  ──▶  indici\<cartella>.indice.sqlite  ──▶  agent (MCP o riga di comando)
+ PDF, scansioni,        (doppio clic,        un solo file: testo delle pagine,     cerca · trova_documenti ·
+ Office, mail, zip...    sceglie la cartella) frammenti cercabili, metadati         leggi_documento · sfoglia
+```
+
+## Uso in tre passi
+
+1. **Doppio clic su `indicizza.bat`** (o trascinare una cartella sull'icona) e scegliere la cartella. Al primo avvio
+   prepara da solo l'ambiente Python; serve solo Python 3.11+ installato.
+2. Alla fine trova in `indici\` il **file indice** (`<nome>.indice.sqlite`) e accanto `<nome>.LEGGIMI-agent.md`, con
+   il comando pronto per collegarlo all'agent. Se Claude Code è installato, il `.bat` si offre di collegarlo da solo.
+3. **L'agent interroga l'indice** con gli strumenti MCP `cerca`, `trova_documenti`, `leggi_documento`,
+   `sfoglia_cartella`, `stato_indice`:
+
+   ```
+   claude mcp add indice-progetti -- "<cartella indexer>\.venv\Scripts\python.exe" -m indexer.offline mcp "<file indice>"
+   ```
+
+Rilanciare il `.bat` sulla stessa cartella **aggiorna** l'indice: rilegge solo i file nuovi o modificati e toglie
+quelli cancellati. Un'indicizzazione interrotta riprende da dove era arrivata.
+
+## Cosa fa, e perché le risposte sono precise
+
+Il meccanismo è quello di [project-browser](https://github.com/estwald11/project-browser) (il nucleo
+[archivio-core](https://github.com/estwald11/archivio-core)), portato qui senza database server:
+
+- **Legge tutto**: PDF (testo nativo, e OCR delle pagine scansionate se è installato Tesseract), Word/Excel/PowerPoint
+  anche nei formati vecchi, mail `.msg`/`.eml` con gli allegati, zip, testo, CSV, HTML. Disegni e video restano a
+  catalogo (nome, data, dimensione). Le copie identiche di un file si leggono una volta sola.
+- **Frammenti che si portano dietro il contesto**: ogni frammento ha in testa il file e la sezione a cui appartiene;
+  le righe delle tabelle restano intere con l'intestazione delle colonne ripetuta; capitolati ed elenchi prezzi danno
+  un frammento per voce; dalle mail si toglie la storia citata.
+- **Ricerca ibrida**: parole esatte e codici (`E-201`, `13.04.04.01.b`) + radici in italiano, tedesco e inglese
+  (SQLite FTS5) + facoltativamente **significato** con vettori semantici locali (modello multilingue, nessun dato
+  esce dal PC), fusi con RRF.
+- **Instradamento delle domande**: «quanti pdf del 2025», «l'ultimo verbale», «i file di marzo» non sono domande
+  per una ricerca nel testo: vanno ai metadati (data del documento, tipo, cartella, pagine).
+- **Citazioni verificabili**: ogni risultato porta `[file, p. N]` e l'agent può rileggere la pagina intera.
+
+Opzioni (vettori semantici, OCR, cartella degli indici, uso da riga di comando, formato del file indice):
+[`docs/OFFLINE.md`](docs/OFFLINE.md).
+
+---
+
+## Il frame di indicizzazione
+
+Sotto lo strumento c'è il frame su cui le scelte vengono misurate (in inglese, come il codice).
+
 A document indexing and retrieval frame. Eight stages, each an interface with a
 stated contract; every concrete choice behind a registry and named from a config
 file.
@@ -28,6 +81,8 @@ names one.
 | `src/indexer/impls/` | Reference implementations, two or more per stage. |
 | `src/indexer/impls/embed.py` | The embedder seam: hashing, LSA, and a neural bi-encoder behind one store. |
 | `src/indexer/eval/` | Golden-set format, metrics, bootstrappers, ablation runner, contract checks. |
+| `src/indexer/offline/` | The plug-and-play tool: folder in, one SQLite index file out, MCP server for agents. |
+| `indicizza.bat` | Windows entry point of the tool (folder picker, first-run setup). |
 | `configs/reference.yaml` | The deliberately simple path. Runs offline, no credentials. |
 | `configs/full.yaml` | Production-shaped choices, as an overlay — to show it is only config. |
 | `configs/pypi-docs.yaml` | The ablation corpus and its eight-arm ladder. |
