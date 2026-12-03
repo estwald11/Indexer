@@ -25,7 +25,7 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -154,17 +154,26 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def _walk(root: Path, skip: set[str]) -> list[tuple[str, str, int, float]]:
-    """(absolute long path, rel posix path, size, mtime) of every indexable file under root."""
+def _walk(root: Path, skip: set[str], exclude: frozenset[str] = frozenset()) -> list[tuple[str, str, int, float]]:
+    """(absolute long path, rel posix path, size, mtime) of every indexable file under root.
+
+    `exclude`: paths relative to root ('/'-separated, case-insensitive), files or whole folders, never indexed --
+    for example the folders of the tool that keeps its own files next to the documents it indexes."""
     out: list[tuple[str, str, int, float]] = []
     base = long_path(root)
+    escl = {e.strip("/").lower() for e in exclude if e.strip("/")}
+
+    def escluso(full: str) -> bool:
+        return bool(escl) and os.path.relpath(full, base).replace(os.sep, "/").lower() in escl
+
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "~", "$")) and d != "__pycache__")
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "~", "$")) and d != "__pycache__"
+                             and not escluso(os.path.join(dirpath, d)))
         for name in sorted(filenames):
             if is_hidden_or_temp(name):
                 continue
             full = os.path.join(dirpath, name)
-            if os.path.normcase(full) in skip:
+            if os.path.normcase(full) in skip or escluso(full):
                 continue
             try:
                 st = os.stat(full)
@@ -177,8 +186,10 @@ def _walk(root: Path, skip: set[str]) -> list[tuple[str, str, int, float]]:
 
 class Builder:
     def __init__(self, root: str | Path, index_path: str | Path, settings: Settings | None = None,
-                 progress: Callable[[str], None] | None = None, move: bool = False, ai_client: Any = None) -> None:
+                 progress: Callable[[str], None] | None = None, move: bool = False, ai_client: Any = None,
+                 exclude: Sequence[str] = ()) -> None:
         self.move = move
+        self.exclude = frozenset(exclude)
         self.ai_client = ai_client   # tests: a client with the SDK's shape instead of Claude
         self.root = Path(root).resolve()
         self.index_path = Path(index_path).resolve()
@@ -232,7 +243,8 @@ class Builder:
                 os.path.normcase(long_path(str(self.index_path) + "-wal")),
                 os.path.normcase(long_path(str(self.index_path) + "-shm")),
                 os.path.normcase(long_path(str(self.index_path) + "-journal"))}
-        files = _walk(self.root, skip)
+        files = _walk(self.root, skip, self.exclude)
+        store.set_meta(conn, "exclude", sorted(self.exclude))
         self.stats.files_seen = len(files)
         known = {r["rel_path"]: r for r in conn.execute(
             "SELECT id, rel_path, size_bytes, mtime, status, surface FROM documents WHERE parent_id IS NULL")}
@@ -576,5 +588,6 @@ def counts(conn) -> dict[str, Any]:
 
 
 def build(root: str | Path, index_path: str | Path, settings: Settings | None = None,
-          progress: Callable[[str], None] | None = None, move: bool = False, ai_client: Any = None) -> BuildStats:
-    return Builder(root, index_path, settings, progress, move, ai_client).run()
+          progress: Callable[[str], None] | None = None, move: bool = False, ai_client: Any = None,
+          exclude: Sequence[str] = ()) -> BuildStats:
+    return Builder(root, index_path, settings, progress, move, ai_client, exclude).run()

@@ -1,6 +1,7 @@
 """Command line of the offline index: ``python -m indexer.offline <command> ...``.
 
     indicizza CARTELLA [--indice FILE] [--vettori] [--no-ocr]   build or update the index file
+              [--escludi PERCORSO ...]                          ... leaving out files or folders of CARTELLA
               [--rimandi] [--sintesi] [--ai]                    ... with the AI phase (Claude; text leaves the PC)
     arricchisci INDICE [--rimandi] [--sintesi] [--stima]         the AI phase alone, on an existing index file
     cerca     INDICE "domanda" [--k 8] [--json]                  hybrid search
@@ -238,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--indice", help="file indice (default: <cartella-indici>/<nome cartella>.indice.sqlite)")
     a.add_argument("--cartella-indici", default="indici", help="dove mettere il file indice (default: ./indici)")
     a.add_argument("--sposta", action="store_true", help="la cartella dati e' stata spostata: aggiorna l'indice")
+    a.add_argument("--escludi", action="append", default=[], metavar="PERCORSO",
+                   help="file o cartella (relativo alla cartella) da non indicizzare; si ripete")
     a.add_argument("--vettori", action="store_true", help="aggiunge i vettori semantici (modello locale ~0.5 GB)")
     a.add_argument("--no-ocr", action="store_true", help="non usare Tesseract anche se installato")
     a.add_argument("--processi", type=int, default=0, help="processi di estrazione (default: CPU - 1)")
@@ -302,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         set_settings(s)
         print(f"Cartella: {folder}\nIndice:   {index}", file=sys.stderr)
         try:
-            stats = build(folder, index, s, move=args.sposta)
+            stats = build(folder, index, s, move=args.sposta, exclude=args.escludi)
         except (ValueError, NotADirectoryError) as exc:
             print(f"ERRORE: {exc}", file=sys.stderr)
             return 2

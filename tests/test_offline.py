@@ -154,6 +154,20 @@ class TestBuild:
         assert idx.cerca("valvola di bilanciamento")["risultati"]
         assert idx.cerca("prova di pressione scambiatore")["risultati"][0]["file"] == "Altro/copia_verbale.pdf"
 
+    def test_excluded_files_and_folders_are_left_out(self, tmp_path: Path) -> None:
+        """A tool that keeps its own files next to the documents (instructions, outputs) excludes them."""
+        root = tmp_path / "progetto"
+        (root / "lavoro").mkdir(parents=True)
+        (root / "Offerte").mkdir()
+        (root / "Offerte" / "offerta.txt").write_text("Offerta pompa P200: 8.400 euro.", encoding="utf-8")
+        (root / "lavoro" / "bozza.md").write_text("Bozza scritta dall'agente sulla pompa.", encoding="utf-8")
+        (root / "NUCLEO.md").write_text("Istruzioni dell'agente.", encoding="utf-8")
+        index = root / "indice" / "indice.sqlite"
+        build(root, index, SETTINGS, progress=lambda _m: None, exclude=["lavoro", "nucleo.md", "indice"])
+        assert set(_status(index)) == {"Offerte/offerta.txt"}
+        build(root, index, SETTINGS, progress=lambda _m: None)  # without the exclusion they come in
+        assert {"lavoro/bozza.md", "NUCLEO.md"} <= set(_status(index))
+
     def test_a_removed_copy_leaves_the_original_alone(self, indexed: tuple[Path, Path]) -> None:
         root, index = indexed
         os.remove(root / "Altro" / "copia_verbale.pdf")
