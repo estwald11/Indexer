@@ -10,10 +10,16 @@ The search mirrors archivio-core's ``hybrid_search``: all words required first, 
 finds fewer than k; RRF (k=60) over the lexical and vector lists; a 15% bonus to chunks both lists found and 10% to
 exact matches of codes; at most three chunks per document, so the sources vary. Every result carries the route that
 produced it and a citation ``[file, p. N]`` the agent can copy.
+
+When the index went through the AI phase (arricchisci.py) a chunk may carry the resolver's readings: they are on its
+search surface, so a question finds "idem c.s. ma DN 65" by what it means, but the text returned is the document's
+own, and the readings come apart (``letture``) with the texts they were read from. A document may carry its record
+card (``scheda``): a summary and facts written by Claude, each fact with the sentence and page that state it.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import threading
@@ -23,6 +29,7 @@ from typing import Any
 
 from . import route as _route
 from . import store
+from .chunking import senza_letture
 from .lexis import code_tokens, fts_query, query_terms
 from .settings import get_settings
 
@@ -81,6 +88,10 @@ class Index:
         self.vectors_model = store.get_meta(self.conn, "vectors_model")
         self.vectors_dim = store.get_meta(self.conn, "vectors_dim")
         self.root = store.get_meta(self.conn, "root")
+        self.has_letture = store.has_table(self.conn, "letture") and bool(
+            self.conn.execute("SELECT 1 FROM letture LIMIT 1").fetchone())
+        self.has_sintesi = store.has_table(self.conn, "sintesi_documenti") and bool(
+            self.conn.execute("SELECT 1 FROM sintesi_documenti WHERE sintesi IS NOT NULL LIMIT 1").fetchone())
 
     def close(self) -> None:
         self.conn.close()
@@ -207,6 +218,11 @@ class Index:
             out["risultati"] = self._materialize(hits, k, max_chars, s.per_doc_limit)
         out["rami"] = {"lessicale": len(lex), "vettoriale": len(vec) if r.vectors else "spento",
                        "vettori_nell_indice": bool(self.vectors_model)}
+        if any("letture" in x for x in out["risultati"]):
+            out["nota_letture"] = ("`letture`: frasi del frammento che rimandano ad altro testo (\"idem c.s.\", "
+                                   "\"come da offerta\", una risposta), riscritte per intero da Claude durante "
+                                   "l'indicizzazione e verificate sulle fonti indicate. Non sono il testo del documento: "
+                                   "cita il testo e le fonti, e verifica con leggi_documento")
         if not out["risultati"]:
             out["nota"] = ("nessun frammento trovato: prova sinonimi o termini più generali, togli i filtri, "
                            "o usa trova_documenti per cercare per nome di file")
@@ -254,6 +270,14 @@ class Index:
     def _materialize(self, hits: list[dict], k: int, max_chars: int, per_doc: int) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         count: dict[int, int] = {}
+        schede: dict[int, str] = {}
+        if self.has_sintesi:
+            from . import sintesi
+
+            doc_ids = {r[0] for r in self.conn.execute(
+                f"SELECT DISTINCT document_id FROM chunks WHERE id IN ({','.join('?' * len(hits[:200]))})",
+                [h["id"] for h in hits[:200]])} if hits else set()
+            schede = sintesi.brevi(self.conn, list(doc_ids), 300)
         for h in hits:
             row = self.conn.execute(
                 """SELECT c.id, c.document_id, c.ord, c.page_start, c.page_end, c.heading, d.rel_path, d.file_name,
@@ -262,7 +286,10 @@ class Index:
             if row is None or count.get(row["document_id"], 0) >= per_doc:
                 continue
             count[row["document_id"]] = count.get(row["document_id"], 0) + 1
-            text = self.conn.execute("SELECT testo FROM chunks_fts WHERE rowid = ?", (h["id"],)).fetchone()[0]
+            text = senza_letture(self.conn.execute("SELECT testo FROM chunks_fts WHERE rowid = ?",
+                                                   (h["id"],)).fetchone()[0])
+            letture = self._letture(row["id"]) if self.has_letture else []
+            scheda = schede.pop(row["document_id"], None)
             pages = _pages_label(row["page_start"], row["page_end"])
             show_pages = pages and (row["pages"] or 0) > 1
             copies = [c[0] for c in self.conn.execute(
@@ -275,16 +302,49 @@ class Index:
                 "tipo": row["kind"], "citazione": f"[{row['file_name']}" + (f", p. {pages}]" if show_pages else "]"),
                 "testo": text if len(text) <= max_chars else text[:max_chars].rstrip() + " …",
                 "punteggio": round(h["score"], 4), "segnali": h["signals"],
+                **({"letture": letture} if letture else {}),
+                **({"sintesi_documento": scheda} if scheda else {}),
             })
             if len(out) >= k:
                 break
         return out
 
+    def _letture(self, chunk_id: int) -> list[dict[str, Any]]:
+        """The verified readings of a chunk, each with the texts it was read from."""
+        r = self.conn.execute("SELECT dati FROM letture WHERE chunk_id = ?", (chunk_id,)).fetchone()
+        if r is None:
+            return []
+        out = []
+        for x in json.loads(r[0]).get("resolved") or []:
+            fonti = []
+            for f in x.get("refers_to") or []:
+                d = self.conn.execute("SELECT rel_path, file_name FROM documents WHERE id = ?",
+                                      (f.get("document_id"),)).fetchone()
+                fonte: dict[str, Any] = {"document_id": f.get("document_id"), "file": d["rel_path"] if d else None,
+                                         "pagina": f.get("page"), "inizia_con": f.get("quote")}
+                if d:
+                    fonte["citazione"] = f"[{d['file_name']}" + (f", p. {f['page']}]" if f.get("page") else "]")
+                if f.get("relation"):
+                    fonte["relazione"] = f["relation"]
+                    fonte["testo"] = f.get("text")
+                fonti.append(fonte)
+            out.append({"frase": x.get("quote"), "si_legge": x.get("standalone"), "fonti": fonti})
+        return out
+
+    def scheda(self, document_id: int) -> dict[str, Any] | None:
+        """The record card of a document (summary, type, date, verified facts with sentence and page), if any."""
+        if not self.has_sintesi:
+            return None
+        from . import sintesi
+
+        return sintesi.di_documenti(self.conn, [int(document_id)]).get(int(document_id))
+
     def trova_documenti(self, *, collection: str | None = None, path_contains: str | None = None,
                         name_contains: str | None = None, kinds: list[str] | None = None,
                         ext: str | list[str] | None = None, date_from: Any = None, date_to: Any = None,
                         min_pages: int | None = None, max_pages: int | None = None, status: str | None = None,
-                        group_by: str | None = None, sort: str = "date", limit: int = 100) -> dict[str, Any]:
+                        group_by: str | None = None, sort: str = "date", limit: int = 100,
+                        in_scheda: str | None = None) -> dict[str, Any]:
         """Lists, counts and groupings over document metadata (never the text). Values are bound parameters; column
         names only come from the fixed tables above."""
         # identical copies are files too: they count, and each keeps its own path and date
@@ -316,6 +376,15 @@ class Index:
         if max_pages is not None:
             where.append("d.pages <= ?")
             params.append(int(max_pages))
+        if in_scheda:
+            if not store.has_table(self.conn, "sintesi_documenti"):
+                return {"errore": "questo indice non ha schede dei documenti (fase AI 'sintesi' non eseguita)"}
+            # every word in the card (summary, type, facts): parties, codes, amounts as the document writes them
+            for w in [w for w in re.split(r"\s+", in_scheda.strip()) if w]:
+                where.append("EXISTS (SELECT 1 FROM sintesi_documenti x WHERE x.document_id = d.id AND "
+                             "(coalesce(x.sintesi, '') || ' ' || coalesce(x.tipo, '') || ' ' || x.fatti) "
+                             "LIKE ? ESCAPE '\\')")
+                params.append(_like(w))
         name_where, name_params = [], []
         if name_contains:
             words = [w for w in re.split(r"[\s_\-.]+", name_contains) if len(w) >= 2]
@@ -337,7 +406,8 @@ class Index:
                                        "collection": collection, "path_contains": path_contains,
                                        "name_contains": name_contains, "kinds": kinds or None, "ext": ext,
                                        "date_from": _as_date(date_from), "date_to": _as_date(date_to),
-                                       "min_pages": min_pages, "max_pages": max_pages, "status": status}.items() if v}}
+                                       "min_pages": min_pages, "max_pages": max_pages, "status": status,
+                                       "in_scheda": in_scheda}.items() if v}}
             if group_by:
                 if group_by not in _GROUPS:
                     return {"errore": f"group_by non valido: {group_by}. Valori: {', '.join(_GROUPS)}"}
@@ -354,12 +424,19 @@ class Index:
                            d.doc_date_src, d.title, d.warning, d.duplicate_of
                     FROM documents d WHERE {cond} ORDER BY {_SORTS.get(sort, _SORTS['date'])} LIMIT ?""",
                 params + [max(1, min(int(limit), 500))]).fetchall()
+            brevi: dict[int, str] = {}
+            if self.has_sintesi:
+                from . import sintesi
+
+                # a copy shows the card of the document it copies
+                brevi = sintesi.brevi(self.conn, [r["duplicate_of"] or r["id"] for r in rows], 300)
         out["documenti"] = [{
             "document_id": r["id"], "file": r["rel_path"], "tipo": r["kind"], "stato": r["status"],
             "pagine": r["pages"], "kb": round((r["size_bytes"] or 0) / 1024), "data": r["doc_date"],
             "fonte_data": r["doc_date_src"], **({"titolo": r["title"]} if r["title"] else {}),
             **({"avviso": r["warning"]} if r["warning"] else {}),
             **({"copia_di": r["duplicate_of"]} if r["duplicate_of"] else {}),
+            **({"sintesi": brevi[r["duplicate_of"] or r["id"]]} if (r["duplicate_of"] or r["id"]) in brevi else {}),
         } for r in rows]
         out["troncato"] = out["totale"] > len(rows)
         return out
@@ -403,6 +480,10 @@ class Index:
             res["avviso"] = d["warning"]
         if d["error"]:
             res["errore_estrazione"] = d["error"]
+        scheda = self.scheda(d["id"])
+        if scheda:
+            res["scheda"] = scheda | {"nota": "scritta da Claude durante l'indicizzazione; ogni fatto porta la frase e "
+                                              "la pagina del documento che lo afferma, verificate: cita quelle"}
         if children:
             res["allegati"] = [{"document_id": c["id"], "nome": c["file_name"], "stato": c["status"]} for c in children]
         return res
@@ -435,6 +516,14 @@ class Index:
         with self.lock:
             meta = {r["key"]: store.get_meta(self.conn, r["key"]) for r in self.conn.execute("SELECT key FROM meta")}
             meta["counts"] = counts(self.conn)
+            if store.has_table(self.conn, "letture"):
+                from . import risolutore, sintesi
+                from .settings import get_settings
+
+                ai = {"letture_dei_rimandi": risolutore.conta(self.conn, get_settings()),
+                      "schede_dei_documenti": sintesi.conta(self.conn)}
+                if any(v for d in ai.values() for v in d.values()):
+                    meta["ai"] = (meta.get("ai") or {}) | ai
             meta["collections"] = [{"nome": r[0], "documenti": r[1]} for r in self.conn.execute(
                 "SELECT collection, count(*) FROM documents WHERE collection <> '' GROUP BY collection "
                 "ORDER BY count(*) DESC LIMIT 100")]

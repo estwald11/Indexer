@@ -11,7 +11,8 @@ Phases, so that expensive work is never wasted:
   3. dedup      a file whose content is already indexed becomes a ``duplicate`` row: no extraction, no OCR
   4. extract    a process pool extracts and segments; the main process writes in order and commits often, so an
                 interrupted build resumes where it stopped
-  5. vectors    optional: embed the chunks that have no vector yet
+  5. AI        optional (arricchisci.py): the resolver's readings and the document summaries, with Claude
+  6. vectors    optional: embed the chunks that have no vector yet (after the AI phase: readings change the surface)
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ class BuildStats:
     children: int = 0
     chunks: int = 0
     vectors: int = 0
+    ai: dict[str, Any] = field(default_factory=dict)
     seconds: float = 0.0
     warnings: list[str] = field(default_factory=list)
 
@@ -175,8 +177,9 @@ def _walk(root: Path, skip: set[str]) -> list[tuple[str, str, int, float]]:
 
 class Builder:
     def __init__(self, root: str | Path, index_path: str | Path, settings: Settings | None = None,
-                 progress: Callable[[str], None] | None = None, move: bool = False) -> None:
+                 progress: Callable[[str], None] | None = None, move: bool = False, ai_client: Any = None) -> None:
         self.move = move
+        self.ai_client = ai_client   # tests: a client with the SDK's shape instead of Claude
         self.root = Path(root).resolve()
         self.index_path = Path(index_path).resolve()
         self.s = settings or get_settings()
@@ -330,7 +333,14 @@ class Builder:
             seen_top: set[str] = set()
             self._extract_batch(conn, [a for a in again if not (a[1] in seen_top or seen_top.add(a[1]))])
 
-        # 5. vectors ---------------------------------------------------------------------------------------------
+        # 5. AI (optional) --------------------------------------------------------------------------------------
+        if s.rimandi or s.sintesi:
+            from . import arricchisci
+
+            self.stats.ai = arricchisci.esegui(conn, s, rimandi=s.rimandi, sintesi_=s.sintesi, progress=self.progress,
+                                               client=self.ai_client)
+
+        # 6. vectors ---------------------------------------------------------------------------------------------
         self._vectors(conn)
 
     def _extract_batch(self, conn, to_read: list[tuple]) -> None:
@@ -430,13 +440,13 @@ class Builder:
         cur = conn.execute(
             """INSERT INTO documents (rel_path, parent_id, file_name, ext, kind, collection, folder, size_bytes, mtime,
                    doc_date, doc_date_src, sha256, status, method, title, lang, pages, ocr_pages, duplicate_of,
-                   warning, error, meta_json, surface)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   warning, error, meta_json, surface, text_chars)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (rel, parent_id, file_name, r.get("ext"), r["kind"], fc.collection, fc.folder, size, _iso(mtime),
              doc_date.isoformat(), date_src, sha, status, r.get("method"), r.get("title"), r.get("lang"),
              len(pages) or None, sum(1 for p in pages if p[2]) or None, duplicate_of, r.get("warning"),
              r.get("error"), json.dumps(r.get("meta") or {}, ensure_ascii=False, default=str),
-             self.surface if r.get("chunks") else None))
+             self.surface if r.get("chunks") else None, sum(len(p[1] or "") for p in pages) if pages else None))
         doc_id = int(cur.lastrowid)
         if pages:
             conn.executemany("INSERT INTO pages (document_id, page_no, ocr, text_z) VALUES (?,?,?,?)",
@@ -478,6 +488,8 @@ class Builder:
         chunk_ids = [r[0] for r in conn.execute("SELECT id FROM chunks WHERE document_id = ?", (doc_id,))]
         conn.executemany("DELETE FROM chunks_fts WHERE rowid = ?", [(c,) for c in chunk_ids])
         conn.executemany("DELETE FROM vectors WHERE chunk_id = ?", [(c,) for c in chunk_ids])
+        conn.executemany("DELETE FROM letture WHERE chunk_id = ?", [(c,) for c in chunk_ids])
+        conn.execute("DELETE FROM ai_stato WHERE document_id = ? AND fase = 'rimandi'", (doc_id,))  # new passages
         conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
         chunks, lang = _segment(d["rel_path"], d["kind"], d["ext"] or "", pages, self.s)
         self._write_chunks(conn, doc_id, chunks)
@@ -488,50 +500,56 @@ class Builder:
             self._rechunk(conn, child[0])
 
     def _vectors(self, conn) -> None:
-        s = self.s
-        model = store.get_meta(conn, "vectors_model")
-        if not s.vectors and not model:
-            return
-        if not s.vectors:
-            # the index already has vectors: new chunks get them too, or they would be invisible to that branch
-            from dataclasses import replace
+        self.s = fill_vectors(conn, self.s, self.progress, self.stats)
 
-            s = self.s = replace(self.s, vectors=True, embed_model=model)
-            set_settings(s)
-        from . import embed
 
-        if model and model != s.embed_model:
-            self.progress(f"Modello dei vettori cambiato ({model} -> {s.embed_model}): ricalcolo di tutti i vettori")
-            conn.execute("DELETE FROM vectors")
-        self.progress(f"Vettori semantici con {s.embed_model} (al primo uso il modello viene scaricato) ...")
-        try:
-            emb = embed.get_embedder()
-        except Exception as exc:
-            self.stats.warnings.append(f"vettori non calcolati: {exc}")
-            self.progress(f"  vettori non calcolati: {exc}")
-            return
-        limit = s.embed_max_chunks_per_doc or 10**9
-        todo = [r[0] for r in conn.execute(
-            """SELECT c.id FROM chunks c LEFT JOIN vectors v ON v.chunk_id = c.id
-               WHERE v.chunk_id IS NULL AND c.ord < ? ORDER BY c.document_id, c.ord""", (limit,))]
-        dim = None
-        last = time.monotonic()
-        for i in range(0, len(todo), 256):
-            ids = todo[i:i + 256]
-            texts = [conn.execute("SELECT testo FROM chunks_fts WHERE rowid = ?", (c,)).fetchone()[0] for c in ids]
-            vecs = emb.passages(texts)
-            dim = vecs.shape[1]
-            conn.executemany("INSERT OR REPLACE INTO vectors (chunk_id, vec) VALUES (?, ?)",
-                             [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)])
-            conn.commit()
-            self.stats.vectors += len(ids)
-            if time.monotonic() - last > 5:
-                last = time.monotonic()
-                self.progress(f"  {self.stats.vectors}/{len(todo)} vettori")
-        if dim is not None:
-            store.set_meta(conn, "vectors_dim", int(dim))
-        store.set_meta(conn, "vectors_model", s.embed_model)
-        self.progress(f"  {self.stats.vectors}/{len(todo)} vettori")
+def fill_vectors(conn, s: Settings, progress: Callable[[str], None], stats: BuildStats) -> Settings:
+    """Embed the chunks without a vector, if the build asks for vectors or the index already has them. Returns the
+    settings it ran with (vectors turned on when the index had them)."""
+    model = store.get_meta(conn, "vectors_model")
+    if not s.vectors and not model:
+        return s
+    if not s.vectors:
+        # the index already has vectors: new chunks get them too, or they would be invisible to that branch
+        from dataclasses import replace
+
+        s = replace(s, vectors=True, embed_model=model)
+        set_settings(s)
+    from . import embed
+
+    if model and model != s.embed_model:
+        progress(f"Modello dei vettori cambiato ({model} -> {s.embed_model}): ricalcolo di tutti i vettori")
+        conn.execute("DELETE FROM vectors")
+    progress(f"Vettori semantici con {s.embed_model} (al primo uso il modello viene scaricato) ...")
+    try:
+        emb = embed.get_embedder()
+    except Exception as exc:
+        stats.warnings.append(f"vettori non calcolati: {exc}")
+        progress(f"  vettori non calcolati: {exc}")
+        return s
+    limit = s.embed_max_chunks_per_doc or 10**9
+    todo = [r[0] for r in conn.execute(
+        """SELECT c.id FROM chunks c LEFT JOIN vectors v ON v.chunk_id = c.id
+           WHERE v.chunk_id IS NULL AND c.ord < ? ORDER BY c.document_id, c.ord""", (limit,))]
+    dim = None
+    last = time.monotonic()
+    for i in range(0, len(todo), 256):
+        ids = todo[i:i + 256]
+        texts = [conn.execute("SELECT testo FROM chunks_fts WHERE rowid = ?", (c,)).fetchone()[0] for c in ids]
+        vecs = emb.passages(texts)
+        dim = vecs.shape[1]
+        conn.executemany("INSERT OR REPLACE INTO vectors (chunk_id, vec) VALUES (?, ?)",
+                         [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)])
+        conn.commit()
+        stats.vectors += len(ids)
+        if time.monotonic() - last > 5:
+            last = time.monotonic()
+            progress(f"  {stats.vectors}/{len(todo)} vettori")
+    if dim is not None:
+        store.set_meta(conn, "vectors_dim", int(dim))
+    store.set_meta(conn, "vectors_model", s.embed_model)
+    progress(f"  {stats.vectors}/{len(todo)} vettori")
+    return s
 
 
 def _safe_sha(path: str) -> str | None:
@@ -558,5 +576,5 @@ def counts(conn) -> dict[str, Any]:
 
 
 def build(root: str | Path, index_path: str | Path, settings: Settings | None = None,
-          progress: Callable[[str], None] | None = None, move: bool = False) -> BuildStats:
-    return Builder(root, index_path, settings, progress, move).run()
+          progress: Callable[[str], None] | None = None, move: bool = False, ai_client: Any = None) -> BuildStats:
+    return Builder(root, index_path, settings, progress, move, ai_client).run()

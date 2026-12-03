@@ -53,6 +53,9 @@ offline = [
 ]
 # Local semantic vectors for the offline index (ONNX Runtime, multilingual MiniLM downloaded once).
 offline-vectors = ["onnxruntime>=1.18", "tokenizers>=0.19", "huggingface_hub>=0.23", "numpy>=1.26"]
+# The AI phase of the offline index through the API (INDEXER_RESOLVER_VIA=api). Through the Claude Code
+# subscription (the default) it needs nothing more: only the `claude` command.
+offline-ai = ["anthropic>=1.8"]
 
 [project.scripts]
 indexer = "indexer.cli:main"
@@ -70,9 +73,10 @@ ignore = ["B008"]
 
 [tool.ruff.lint.per-file-ignores]
 # indexer.offline is ported from archivio-core and kept diffable with it: its 120-column lines, and Italian and German
-# text (typographic quotes, guillemets, "×") in strings and comments, are deliberate.
-"src/indexer/offline/**" = ["E501", "RUF001", "RUF002", "RUF003", "E741", "B905", "RUF005", "RUF007", "SIM105"]
+# text (typographic quotes, guillemets, "Ã—") in strings and comments, are deliberate.
+"src/indexer/offline/**" = ["E501", "RUF001", "RUF002", "RUF003", "E741", "B905", "RUF005", "RUF007", "SIM105", "SIM905", "RUF021", "RUF100"]
 "tests/test_offline.py" = ["E501", "RUF001"]
+"tests/test_offline_ai.py" = ["E501", "RUF001"]
 
 [tool.mypy]
 # Left unpinned: mypy then targets the interpreter it runs under. Pinning 3.11

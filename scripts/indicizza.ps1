@@ -5,12 +5,18 @@
 #   indicizza.bat "D:\Dati\Progetti"      -> quella cartella
 #   indicizza.bat "D:\Dati" -Vettori      -> con la ricerca semantica, senza chiedere
 #   indicizza.bat "D:\Dati" -Silenzioso   -> nessuna domanda (per le attivita' pianificate)
+#   indicizza.bat "D:\Dati" -AI           -> anche letture dei rimandi e schede dei documenti con Claude
+#                                            (-Rimandi / -Sintesi per una sola delle due, -SenzaAI per non chiedere)
 
 param(
     [Parameter(Position = 0)][string]$Cartella = "",
     [switch]$Vettori,
     [switch]$SenzaVettori,
     [switch]$Silenzioso,
+    [switch]$AI,
+    [switch]$Rimandi,
+    [switch]$Sintesi,
+    [switch]$SenzaAI,
     [string]$CartellaIndici = ""
 )
 
@@ -137,11 +143,58 @@ $indice = "$indice".Trim()
 $nome = [System.IO.Path]::GetFileName($indice).Split(".")[0]
 $guida = Join-Path (Split-Path -Parent $indice) "$nome.LEGGIMI-agent.md"
 
+# --- 5. fase AI (facoltativa): letture dei rimandi e schede dei documenti con Claude ---------------------------------
+$prec = & $Py -c "import sys; from indexer.offline import store; c = store.connect(sys.argv[1]); a = store.get_meta(c, 'ai') or {}; print(int(bool(a.get('rimandi'))), int(bool(a.get('sintesi'))))" $indice 2>$null
+$giaAI = "$prec".Trim() -ne "" -and "$prec".Trim() -ne "0 0"
+$vuoleRimandi = [bool]($Rimandi -or $AI)
+$vuoleSintesi = [bool]($Sintesi -or $AI)
+if (-not ($vuoleRimandi -or $vuoleSintesi) -and -not $SenzaAI -and -not $Silenzioso) {
+    Write-Host ""
+    Write-Host "Facoltativo: lettura con Claude (come in project-browser)." -ForegroundColor Cyan
+    Write-Host " - Letture dei rimandi: le frasi che prendono il significato da un altro testo ('Idem c.s. ma DN 65',"
+    Write-Host "   'come da offerta', 'va bene, procediamo con la seconda') vengono riscritte per intero e verificate"
+    Write-Host "   sulle fonti, cosi' la ricerca le trova per quello che vogliono dire."
+    Write-Host " - Schede dei documenti: sintesi, tipo, data, parti, importi, scadenze, codici e decisioni di ogni"
+    Write-Host "   documento, ogni fatto verificato sulla frase e la pagina che lo afferma."
+    Write-Host "ATTENZIONE: il testo dei documenti viene mandato a Claude (Anthropic). Usalo solo se i dati lo permettono." -ForegroundColor Yellow
+    Write-Host "Usa l'abbonamento di Claude Code di questo PC (le chiamate contano nei suoi limiti d'uso); prima ti mostro"
+    Write-Host "quanto lavoro c'e'. Si puo' interrompere: rilanciando riprende da dove era arrivata."
+    if (Read-SiNo "Aggiungere letture dei rimandi e schede dei documenti?" $giaAI) { $vuoleRimandi = $true; $vuoleSintesi = $true }
+}
+if ($vuoleRimandi -or $vuoleSintesi) {
+    $argsAI = @()
+    if ($vuoleRimandi) { $argsAI += "--rimandi" }
+    if ($vuoleSintesi) { $argsAI += "--sintesi" }
+    $viaApi = "$env:INDEXER_RESOLVER_VIA".Trim().ToLower() -eq "api"
+    if (-not $viaApi -and -not (Get-Command claude -ErrorAction SilentlyContinue)) {
+        Write-Host ""
+        Write-Host "Claude Code non trovato: la fase AI ha bisogno del comando 'claude' con il login fatto." -ForegroundColor Yellow
+        Write-Host "Installalo da https://claude.com/claude-code, apri una volta 'claude' e accedi, poi rilancia." -ForegroundColor Yellow
+    } else {
+        if ($viaApi) {
+            & $Py -c "import anthropic" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                & $Py -m pip install --disable-pip-version-check -q -e "$($Root)[offline-ai]"
+            }
+        }
+        Write-Titolo "Fase AI: quanto lavoro c'e'"
+        $stima = & $Py -m indexer.offline arricchisci $indice @argsAI --stima
+        Write-Host ($stima -join "`n")
+        $procedi = $true
+        if (-not $Silenzioso) { $procedi = Read-SiNo "Procedere con la fase AI?" $true }
+        if ($procedi) {
+            Write-Titolo "Fase AI (Ctrl+C per fermarla: l'indice resta usabile, rilanciando riprende)"
+            & $Py -m indexer.offline arricchisci $indice @argsAI
+            if ($LASTEXITCODE -ne 0) { Write-Host "Fase AI non completata (vedi sopra): l'indice e' comunque pronto." -ForegroundColor Yellow }
+        }
+    }
+}
+
 Write-Titolo "Pronto"
 Write-Host "File indice:       $indice"
 Write-Host "Istruzioni agent:  $guida"
 
-# --- 5. collegamento a Claude Code (facoltativo) ---------------------------------------------------------------------
+# --- 6. collegamento a Claude Code (facoltativo) ---------------------------------------------------------------------
 $claude = Get-Command claude -ErrorAction SilentlyContinue
 if ($claude -and -not $Silenzioso) {
     $slug = ($nome.ToLower() -replace "[^a-z0-9]+", "-").Trim("-")

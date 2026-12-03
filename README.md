@@ -43,8 +43,13 @@ Il meccanismo è quello di [project-browser](https://github.com/estwald11/projec
 - **Instradamento delle domande**: «quanti pdf del 2025», «l'ultimo verbale», «i file di marzo» non sono domande
   per una ricerca nel testo: vanno ai metadati (data del documento, tipo, cartella, pagine).
 - **Citazioni verificabili**: ogni risultato porta `[file, p. N]` e l'agent può rileggere la pagina intera.
+- **Facoltativo, con Claude** (come project-browser): le **letture dei rimandi** riscrivono per intero le frasi che
+  prendono il significato altrove («idem c.s. ma DN 65», «procediamo con la seconda»), così la ricerca le trova per
+  quello che vogliono dire; le **schede dei documenti** danno sintesi, parti, importi, scadenze e codici di ogni
+  documento. Tutto verificato sulle fonti prima di entrare nell'indice. È l'unica parte che manda testo fuori dal PC:
+  il `.bat` la propone a indice pronto, con una stima del lavoro, e usa l'abbonamento di Claude Code (o l'API).
 
-Opzioni (vettori semantici, OCR, cartella degli indici, uso da riga di comando, formato del file indice):
+Opzioni (vettori semantici, OCR, fase AI, cartella degli indici, uso da riga di comando, formato del file indice):
 [`docs/OFFLINE.md`](docs/OFFLINE.md).
 
 È il percorso senza configurazione. Per un archivio descritto in YAML (per esempio

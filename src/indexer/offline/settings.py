@@ -55,6 +55,36 @@ class Settings:
     workers: int = 0                  # 0 = cpu count - 1
     max_file_mb: int = 512            # bigger files are catalogued, not read
 
+    # --- AI during indexing (optional, off by default: the only part that sends text out of the PC) -----------------
+    # Names and defaults as in archivio-core (ARCHIVIO_RESOLVER_* / ARCHIVIO_SINTESI_*), so the two stay comparable.
+    rimandi: bool = False             # resolver: passages whose meaning is written elsewhere, read out in full
+    sintesi: bool = False             # record card of each document: summary, type, date, verified facts
+    resolver_via: str = "claude_code"  # claude_code (subscription of `claude`, no API key) | api (ANTHROPIC_API_KEY)
+    resolver_model: str = "claude-opus-5-5"
+    resolver_effort: str = "medium"   # read and rewrite, then verified on the sources: high costs more, changes little
+    resolver_istruzioni: str = ""     # domain hints appended to the prompt (archivio-core ships its department's)
+    resolver_relazioni: str = "container"  # documents read alongside: container (an attachment's mail), sibling, attachment
+    resolver_tipi: str = "pdf,mail,office,text"
+    resolver_escludi_ext: str = ".csv,.tsv,.log,.xml,.json"
+    resolver_passaggi: int = 32       # passages per call
+    resolver_max_document_chars: int = 800_000
+    resolver_max_related_chars: int = 8000
+    resolver_max_related: int = 4
+    resolver_min_grounded: float = 0.9  # share of a reading's words that must be in its sources
+    resolver_concorrenza: int = 2     # documents in parallel (concurrent `claude -p` processes or API calls)
+    resolver_timeout_s: int = 900
+    resolver_fallbacks: str = "default"  # API only: server-side fallback when the model refuses; "none" to turn off
+    resolver_attesa_max_h: float = 12.0  # usage limit reached: wait for its reset up to this long, then stop
+    sintesi_model: str = ""           # empty = resolver_model
+    sintesi_effort: str = "low"
+    sintesi_max_chars: int = 40_000   # longer documents: their beginning and end
+    sintesi_min_chars: int = 300      # shorter: nothing to summarise (a receipt, a signature)
+    sintesi_tipi: str = "pdf,mail,office,text"
+    sintesi_istruzioni: str = ""
+    claude_cli: str = ""              # path of `claude`; empty = found in PATH (npm shim resolved to the real exe)
+    claude_oauth_token: str = ""      # long-lived token of `claude setup-token`, if login on this PC is not wanted
+    anthropic_api_key: str = ""       # resolver_via=api only; ANTHROPIC_API_KEY works too
+
     # --- search -----------------------------------------------------------------------------------------------------
     rrf_k: int = 60
     candidates: int = 40

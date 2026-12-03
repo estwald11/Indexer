@@ -7,6 +7,12 @@
     chunks_fts  FTS5 over the chunk surface (``testo``: words as written; ``radici``: stems), rowid = chunk id
     vectors     optional float16 embeddings of the same surface, rowid = chunk id
 
+Written only when the AI phase is asked for (risolutore.py, sintesi.py):
+    letture            per chunk, the resolver's readings (verified) and the rejected ones, with their sources
+    sintesi_documenti  per document, the record card: summary, type, date, facts each with its quote and page
+    ai_stato           per document and phase, the fingerprint of the settings it was done with
+    ai_cache           every model answer by request hash: an interrupted run resumes without paying twice
+
 One file, so it can be copied, mailed, versioned or pointed at. While a build runs SQLite keeps a WAL beside it; at
 the end of the build it is folded back in and the file stands alone.
 """
@@ -43,6 +49,7 @@ CREATE TABLE IF NOT EXISTS documents (
     title         TEXT,
     lang          TEXT,
     pages         INTEGER,
+    text_chars    INTEGER,                   -- characters of extracted text (the summaries skip short documents)
     ocr_pages     INTEGER,
     duplicate_of  INTEGER,
     warning       TEXT,
@@ -78,6 +85,36 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
 );
 
 CREATE TABLE IF NOT EXISTS vectors (chunk_id INTEGER PRIMARY KEY, vec BLOB NOT NULL);
+
+CREATE TABLE IF NOT EXISTS letture (chunk_id INTEGER PRIMARY KEY, dati TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS sintesi_documenti (
+    document_id INTEGER PRIMARY KEY,
+    impronta    TEXT NOT NULL,
+    doc_sha     TEXT,
+    sintesi     TEXT,
+    tipo        TEXT,
+    data        TEXT,
+    fatti       TEXT NOT NULL DEFAULT '{}',
+    respinti    TEXT NOT NULL DEFAULT '[]',
+    modello     TEXT,
+    creata      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ai_stato (
+    document_id INTEGER NOT NULL,
+    fase        TEXT NOT NULL,               -- rimandi | sintesi
+    impronta    TEXT NOT NULL,
+    PRIMARY KEY (document_id, fase)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS ai_cache (
+    chiave    TEXT PRIMARY KEY,
+    risposta  TEXT NOT NULL,
+    modello   TEXT,
+    costo_usd REAL,
+    creata    TEXT
+);
 """
 
 
@@ -95,11 +132,23 @@ def connect(path: str | Path, *, write: bool = False) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(SCHEMA)
+        _migrate(conn)
         if get_meta(conn, "format_version") is None:
             set_meta(conn, "format_version", FORMAT_VERSION)
     conn.execute("PRAGMA temp_store=MEMORY")
     conn.execute("PRAGMA cache_size=-65536")
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Columns added after format 1: an index file built before gets them on its next update."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(documents)")}
+    if "text_chars" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN text_chars INTEGER")
+
+
+def has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
 
 
 def close_standalone(conn: sqlite3.Connection) -> None:
@@ -146,5 +195,8 @@ def clear_content(conn: sqlite3.Connection, doc_id: int) -> None:
     if chunk_ids:
         conn.executemany("DELETE FROM chunks_fts WHERE rowid = ?", [(c,) for c in chunk_ids])
         conn.executemany("DELETE FROM vectors WHERE chunk_id = ?", [(c,) for c in chunk_ids])
+        conn.executemany("DELETE FROM letture WHERE chunk_id = ?", [(c,) for c in chunk_ids])
     conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
     conn.execute("DELETE FROM pages WHERE document_id = ?", (doc_id,))
+    conn.execute("DELETE FROM sintesi_documenti WHERE document_id = ?", (doc_id,))
+    conn.execute("DELETE FROM ai_stato WHERE document_id = ?", (doc_id,))
