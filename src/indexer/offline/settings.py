@@ -40,6 +40,17 @@ class Settings:
     ocr_min_image_side_px: int = 300  # smaller images (logos, mail signatures) are not OCR'd
     tesseract_cmd: str = ""           # empty = autodetect
     soffice_cmd: str = ""             # LibreOffice for .doc/.ppt/.rtf/.odt; empty = autodetect
+    tessdata_dir: str = ""            # a tessdata folder of one's own (languages added without admin rights)
+
+    # --- other formats: external programs, all optional and autodetected (see extract/tools.py) -------------------
+    oda_cmd: str = ""                 # ODA File Converter: DWG -> DXF (free, opendesign.com)
+    dwg2dxf_cmd: str = ""             # LibreDWG dwg2dxf: DWG -> DXF
+    acad_cmd: str = ""                # AutoCAD accoreconsole: DWG -> DXF, if AutoCAD is installed
+    archive_cmd: str = ""             # bsdtar or 7-Zip for .7z .rar .cab .iso; empty = autodetect
+    audio: bool = True                # speech to text of audio and video, if faster-whisper is installed
+    whisper_model: str = "small"      # tiny | base | small | medium | large-v3: bigger reads better, slower
+    whisper_lang: str = ""            # empty = detected per file
+    max_children_depth: int = 3       # attachments of attachments, archives in archives, signed files in mails
 
     # --- dense vectors (optional) -----------------------------------------------------------------------------------
     vectors: bool = False

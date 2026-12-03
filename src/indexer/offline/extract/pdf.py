@@ -60,6 +60,7 @@ def extract_pdf(path: Path) -> ExtractResult:
                 result.warning = f"OCR fallito a pagina {page.number + 1}: {exc}"
     if skipped:
         result.warning = f"{skipped} pagine scansionate senza testo (Tesseract OCR non installato)"
+        result.needs = "tesseract"
     if ocr_used:
         result.method = "pdf_text+ocr" if any(not p.ocr for p in result.pages if p.text) else "pdf_ocr"
     return result

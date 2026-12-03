@@ -46,6 +46,7 @@ def languages() -> str:
     if not cmd:
         return ""
     try:
+        _use_tessdata_dir()
         r = subprocess.run([cmd, "--list-langs"], capture_output=True, text=True, timeout=30,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         have = {x.strip() for x in (r.stdout or "").splitlines()[1:] if x.strip()}
@@ -55,6 +56,14 @@ def languages() -> str:
     if not wanted and "eng" in have:
         wanted = ["eng"]
     return "+".join(wanted)
+
+
+def _use_tessdata_dir() -> None:
+    """A tessdata folder of one's own (languages added without admin rights): through TESSDATA_PREFIX, which
+    Tesseract reads itself -- a --tessdata-dir option would break on paths with spaces through pytesseract."""
+    d = get_settings().tessdata_dir
+    if d and Path(d).is_dir():
+        os.environ["TESSDATA_PREFIX"] = d
 
 
 def available() -> bool:
@@ -71,6 +80,7 @@ def ocr_image(img: Image.Image) -> tuple[str, float | None]:
     if not cmd or not langs:
         raise RuntimeError("Tesseract non disponibile")
     pytesseract.pytesseract.tesseract_cmd = cmd
+    _use_tessdata_dir()
     s = get_settings()
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")

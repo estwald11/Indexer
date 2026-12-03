@@ -1,4 +1,7 @@
-"""Mail salvate: Outlook .msg (extract-msg) e .eml (stdlib). Gli allegati diventano file figli."""
+"""Mail salvate: Outlook .msg (extract-msg), .eml e .emlx (stdlib). Gli allegati diventano file figli.
+
+Le caselle intere -- .mbox (Thunderbird, esportazioni Gmail) e gli archivi Outlook .pst/.ost (con libpff-python) --
+diventano una mail figlia per messaggio, letta come le altre, allegati compresi."""
 
 from __future__ import annotations
 
@@ -12,10 +15,122 @@ from .text import html_to_text
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
 
 
+MAX_MESSAGES = 20_000
+
+
 def extract_mail(path: Path) -> ExtractResult:
-    if path.suffix.lower() == ".msg":
+    ext = path.suffix.lower()
+    if ext == ".msg":
         return _msg(path)
+    if ext in (".mbox", ".mbx"):
+        return _mbox(path)
+    if ext in (".pst", ".ost"):
+        return _pst(path)
+    if ext == ".emlx":  # Apple Mail: the byte count on the first line, then the message, then a plist
+        raw = path.read_bytes()
+        first, _, rest = raw.partition(b"\n")
+        n = int(first.strip()) if first.strip().isdigit() else len(rest)
+        return _eml_bytes(rest[:n])
     return _eml(path)
+
+
+def _child_name(i: int, subject: str) -> str:
+    safe = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in (subject or "senza oggetto"))[:60].strip()
+    return f"{i:05d} {safe or 'senza oggetto'}.eml"
+
+
+def _index_page(res: ExtractResult, lines: list[str]) -> None:
+    res.pages.append(PageText(1, "Messaggi:\n" + "\n".join(lines)))
+
+
+def _mbox(path: Path) -> ExtractResult:
+    import mailbox
+
+    res = ExtractResult(method="mbox")
+    box = mailbox.mbox(str(path), create=False)
+    lines: list[str] = []
+    try:
+        for i, msg in enumerate(box, 1):
+            if i > MAX_MESSAGES:
+                res.warning = f"casella troncata a {MAX_MESSAGES} messaggi"
+                break
+            subject = str(msg.get("Subject", "") or "")
+            data = msg.as_bytes()
+            lines.append(f"{msg.get('Date', '')} | {msg.get('From', '')} | {subject}")
+            res.children.append(ChildFile(name=_child_name(i, subject),
+                                          data=data if len(data) <= MAX_ATTACHMENT_BYTES else None, ext=".eml"))
+    finally:
+        box.close()
+    res.meta["messages"] = len(lines)
+    _index_page(res, lines)
+    return res
+
+
+def _pst(path: Path) -> ExtractResult:
+    try:
+        import pypff
+    except ImportError:
+        from . import tools
+
+        return ExtractResult(method="pst", needs="pst", warning=tools.missing_text("pst"))
+    from email.message import EmailMessage
+
+    res = ExtractResult(method="pst")
+    lines: list[str] = []
+    f = pypff.file()
+    f.open(str(path))
+    try:
+        def walk(folder, where: str):
+            for j in range(folder.number_of_sub_messages):
+                if len(res.children) >= MAX_MESSAGES:
+                    res.warning = f"archivio troncato a {MAX_MESSAGES} messaggi"
+                    return
+                try:
+                    m = folder.get_sub_message(j)
+                    em = EmailMessage()
+                    subject = m.subject or ""
+                    headers = m.transport_headers or ""
+                    sender = m.sender_name or ""
+                    date = ""
+                    for h in headers.splitlines():
+                        k, _, v = h.partition(":")
+                        if k.lower() in ("from", "to", "cc", "date") and v.strip() and k.title() not in em:
+                            em[k.title()] = v.strip()
+                            if k.lower() == "date":
+                                date = v.strip()
+                    if "From" not in em and sender:
+                        em["From"] = sender
+                    em["Subject"] = subject
+                    body = m.plain_text_body or b""
+                    if not body and m.html_body:
+                        body = html_to_text(m.html_body.decode("utf-8", "ignore")).encode("utf-8")
+                    em.set_content(body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body))
+                    for k in range(m.number_of_attachments):
+                        try:
+                            att = m.get_attachment(k)
+                            size = att.get_size()
+                            data = att.read_buffer(size) if 0 < size <= MAX_ATTACHMENT_BYTES else b""
+                            name = getattr(att, "name", None) or f"allegato_{k + 1}"
+                            if data:
+                                em.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+                        except Exception:
+                            continue
+                    n = len(res.children) + 1
+                    lines.append(f"{where} | {date} | {sender} | {subject}")
+                    res.children.append(ChildFile(name=f"{where}/{_child_name(n, subject)}", data=em.as_bytes(),
+                                                  ext=".eml"))
+                except Exception:
+                    continue
+            for j in range(folder.number_of_sub_folders):
+                sub = folder.get_sub_folder(j)
+                walk(sub, f"{where}/{sub.name or 'cartella'}".strip("/"))
+
+        walk(f.get_root_folder(), "")
+    finally:
+        f.close()
+    res.meta["messages"] = len(lines)
+    _index_page(res, lines)
+    return res
 
 
 def _header_block(sender: str, to: str, cc: str, date: str, subject: str) -> str:
@@ -57,8 +172,11 @@ def _msg(path: Path) -> ExtractResult:
 
 
 def _eml(path: Path) -> ExtractResult:
-    with open(path, "rb") as f:
-        m = email.message_from_binary_file(f, policy=policy.default)
+    return _eml_bytes(path.read_bytes())
+
+
+def _eml_bytes(raw: bytes) -> ExtractResult:
+    m = email.message_from_bytes(raw, policy=policy.default)
     sender, to, cc = str(m.get("From", "")), str(m.get("To", "")), str(m.get("Cc", ""))
     date, subject = str(m.get("Date", "")), str(m.get("Subject", ""))
     body_part = m.get_body(preferencelist=("plain", "html"))

@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS documents (
     parent_id     INTEGER,
     file_name     TEXT NOT NULL,
     ext           TEXT,
-    kind          TEXT,                      -- pdf | image | office | mail | text | archive | other
+    kind          TEXT,                      -- catalog.KINDS: pdf | image | office | mail | text | archive | cad | media | signed | other
     collection    TEXT,                      -- first folder level
     folder        TEXT,
     size_bytes    INTEGER,

@@ -11,17 +11,72 @@ MAX_ROWS_PER_SHEET = 5000
 MAX_COLS = 200
 
 
+WORD_X = (".docx", ".docm", ".dotx", ".dotm")
+EXCEL_X = (".xlsx", ".xlsm", ".xltx", ".xltm")
+POWERPOINT_X = (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm")
+MUPDF = (".epub", ".mobi", ".fb2", ".xps", ".oxps", ".cbz")
+VISIO_X = (".vsdx", ".vsdm", ".vssx", ".vstx")
+IWORK = (".pages", ".numbers", ".key")
+# no free reader exists: the warning says what to do
+NO_READER = {".one": "OneNote: esporta la sezione in PDF per averne il testo",
+             ".mpp": "Microsoft Project: esporta il progetto in PDF o Excel per averne il testo"}
+
+
 def extract_office(path: Path) -> ExtractResult:
     ext = path.suffix.lower()
-    if ext == ".docx":
-        return _docx(path)
-    if ext in (".xlsx", ".xlsm"):
-        return _xlsx(path)
-    if ext == ".pptx":
-        return _pptx(path)
+    if ext in WORD_X + EXCEL_X + POWERPOINT_X:
+        reader = _docx if ext in WORD_X else _xlsx if ext in EXCEL_X else _pptx
+        try:
+            return reader(path)
+        except Exception:
+            # macro-enabled files, templates and shows: the libraries refuse their content type, the XML is the same
+            from .containers import extract_zip_xml
+
+            res = extract_zip_xml(path, method=f"{ext[1:]} (xml)")
+            if not res.pages:
+                raise
+            return res
+    if ext in MUPDF:
+        from .containers import extract_mupdf
+
+        return extract_mupdf(path)
+    if ext in VISIO_X:
+        from .containers import extract_zip_xml
+
+        return extract_zip_xml(path, method="visio (xml)")
+    if ext in (".djvu", ".djv"):
+        return _djvu(path)
+    if ext in NO_READER:
+        return ExtractResult(method=ext[1:], warning=NO_READER[ext])
     from .legacy import extract_legacy
 
+    if ext in IWORK:
+        from .containers import extract_iwork
+        from .legacy import find_soffice
+
+        if not find_soffice():
+            return extract_iwork(path)
     return extract_legacy(path)
+
+
+def _djvu(path: Path) -> ExtractResult:
+    import shutil
+    import subprocess
+    import tempfile
+
+    from . import tools
+    from .pdf import extract_pdf
+
+    exe = shutil.which("ddjvu")
+    if not exe:
+        return ExtractResult(method="djvu", needs="djvu", warning=tools.missing_text("djvu"))
+    with tempfile.TemporaryDirectory(prefix="indexer_djvu_") as work:
+        out = Path(work) / "out.pdf"
+        subprocess.run([exe, "-format=pdf", str(path), str(out)], capture_output=True, timeout=600,
+                       creationflags=tools.NO_WINDOW)
+        res = extract_pdf(out)
+    res.method = f"djvu->pdf ({res.method})"
+    return res
 
 
 def _docx(path: Path) -> ExtractResult:

@@ -11,9 +11,22 @@ from . import ExtractResult, PageText
 from . import ocr as _ocr
 
 
+def _register_heif() -> bool:
+    try:
+        import pillow_heif
+    except ImportError:
+        return False
+    pillow_heif.register_heif_opener()
+    return True
+
+
 def extract_image(path: Path) -> ExtractResult:
     s = get_settings()
     result = ExtractResult(method="image_ocr")
+    if path.suffix.lower() in (".heic", ".heif", ".avif") and not _register_heif():
+        from . import tools
+
+        return ExtractResult(method="image_skip", needs="heic", warning=tools.missing_text("heic"))
     with Image.open(path) as im:
         exif = getattr(im, "getexif", lambda: {})()
         if exif:
@@ -27,6 +40,7 @@ def extract_image(path: Path) -> ExtractResult:
             return result
         if not _ocr.available():
             result.method = "image_skip"
+            result.needs = "tesseract"
             result.warning = "immagine non letta (Tesseract OCR non installato)"
             return result
         for idx, frame in enumerate(ImageSequence.Iterator(im)):

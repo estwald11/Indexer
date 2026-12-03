@@ -11,12 +11,36 @@ project-browser ha un database server con pgvector, qui c'è un file SQLite che 
 |---|---|---|
 | Python 3.11+ | sì | il `.bat` crea da solo l'ambiente `.venv` al primo avvio |
 | [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) | facoltativo | testo dei PDF scansionati e delle immagini (`winget install UB-Mannheim.TesseractOCR`); usa le lingue `ita+deu+eng` che trova installate |
-| LibreOffice | facoltativo | `.doc .ppt .rtf .odt .ods` (senza: i `.doc` si leggono con un lettore di riserva, gli altri restano in errore) |
+| LibreOffice | facoltativo | `.ppt .pub .vsd .wpd .wps .xlsb .pages .numbers .key` e simili; senza, `.doc` `.rtf` e i formati ODF si leggono con lettori di riserva |
+| Un convertitore DWG | facoltativo | i `.dwg`: [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter) (gratuito), `dwg2dxf` di LibreDWG, oppure AutoCAD se ha la licenza attiva (`accoreconsole`) |
+| bsdtar o 7-Zip | facoltativo | `.7z .rar .lzh .arj`; il `tar.exe` di Windows 10/11 e il `tar` di macOS sono bsdtar e bastano |
+| `faster-whisper` (extra `offline-media`) | facoltativo | trascrizione locale di audio e video (modello scaricato una volta) |
+| `libpff-python` (extra `offline-pst`) | facoltativo | archivi Outlook `.pst .ost` |
 | Connessione internet | solo al primo avvio | installare i pacchetti; con i vettori, scaricare una volta il modello (~0,5 GB) |
 | [Claude Code](https://claude.com/claude-code), con il login fatto | solo per la fase AI | letture dei rimandi e schede dei documenti; in alternativa `ANTHROPIC_API_KEY` con `INDEXER_RESOLVER_VIA=api` |
 
-Senza Tesseract l'indice si crea lo stesso: le pagine scansionate restano senza testo e il documento lo dice
-(`stato_indice`, stato `empty`, avviso). Installato Tesseract, rilanciare: rilegge solo quelli.
+Senza uno di questi l'indice si crea lo stesso: i file che lo richiedono restano senza testo, il documento dice
+cosa manca (avviso, e `_manca` nei metadati) e il riepilogo del giro li conta. Installato il programma, il giro
+successivo rilegge solo quelli, anche se non sono cambiati.
+
+## Formati
+
+Ogni file si legge, oppure dice perché no. Con l'estensione sconosciuta, o senza estensione, si legge per quello che
+il contenuto dice di essere (testo, PDF, immagine, documento a pacchetto zip, file OLE, database SQLite, audio).
+
+| Tipo (`kind`) | Formati | Come |
+|---|---|---|
+| `pdf` | `.pdf .ai` | testo del PDF; OCR per le pagine scansionate |
+| `image` | `.png .jpg .tif` (multipagina) `.heic .webp .psd` … | OCR |
+| `office` | Word, Excel, PowerPoint (anche con macro e modelli), ODF, `.rtf`, Visio, Publisher, iWork, `.epub .mobi .xps .djvu` … | librerie Python; LibreOffice per i formati vecchi o rari |
+| `mail` | `.msg .eml .emlx .mbox .pst .ost` | allegati e messaggi delle caselle diventano documenti figli |
+| `text` | testo, CSV, JSON, codice, `.xml` (anche le fatture elettroniche: «Denominazione: Rossi»), `.svg .kml .ics .vcf .mht` … | |
+| `archive` | `.zip .7z .rar .tar .gz` … | i membri diventano documenti figli, anche archivi dentro archivi (fino a 3 livelli) |
+| `cad` | `.dxf .dwg .dwf .dwfx .ifc .stp .iges .rvt .rfa` | DXF/DWG: testi, attributi dei cartigli («NUMERO: M-101»), testo nei blocchi, quote modificate, una pagina per layout, layer; IFC: progetto, elementi per tipo, insiemi di proprietà; Revit: solo le informazioni di file (il modello lo legge solo Revit: esportarlo in IFC o PDF) |
+| `media` | audio e video | trascrizione, una pagina ogni 5 minuti con i tempi |
+| file firmati | `.p7m .m7m .tsd` | il documento firmato si estrae e si legge come quello che è (un PDF resta `pdf`); un'ultima pagina dice chi ha firmato e quando |
+| solo catalogo | programmi, modelli 3D (`.skp .rcp .nwd` …), caratteri, immagini disco, file di lavoro | nessun testo per natura: il motivo è nell'avviso |
+
 
 ## `indicizza.bat`
 
@@ -138,13 +162,16 @@ SQLite, un file solo (il WAL usato durante la costruzione viene riassorbito alla
 | `ai_stato`, `ai_cache` | fase AI: con quali impostazioni è stato fatto ogni documento; ogni risposta del modello |
 
 Stati di un documento: `extracted` (letto), `duplicate` (copia identica di un altro, `duplicate_of`), `catalog`
-(solo nome, data e dimensione: disegni, video, eseguibili, file oltre 512 MB), `empty` (nessun testo: tipicamente
-scansioni senza OCR), `error` (con il messaggio; ritentato al giro dopo).
+(solo nome, data e dimensione, con il motivo nell'avviso: senza testo per natura, formato non riconosciuto, file
+oltre 512 MB), `empty` (nessun testo: un programma mancante, detto nell'avviso, o davvero niente da leggere),
+`error` (con il messaggio; ritentato al giro dopo).
 
 ## Aggiornamenti
 
 Ogni giro confronta dimensione e data di modifica: rilegge solo i file nuovi o modificati e quelli in errore,
-toglie i cancellati. Le copie identiche (stessa impronta SHA-256) si leggono una volta; se l'originale sparisce o
+toglie i cancellati. Rilegge anche, una volta, i file invariati che possono dare di più: quelli che aspettavano un
+programma ora installato, e quelli rimasti senza testo con una versione dei lettori che non conosceva il loro formato
+(`READER_VERSION`). Le copie identiche (stessa impronta SHA-256) si leggono una volta; se l'originale sparisce o
 cambia, una copia ne prende il posto. Se cambiano solo le impostazioni dei frammenti (`--contesto`,
 `INDEXER_CHUNK_CHARS`) l'indice si riframmenta dalle pagine già estratte, senza rileggere i file né rifare l'OCR. Un
 indice creato con i vettori li calcola anche per i documenti aggiunti dopo.

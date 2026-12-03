@@ -33,9 +33,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import store
-from .catalog import classify, document_date, is_hidden_or_temp
+from .catalog import classify, document_date, is_hidden_or_temp, no_text_reason
 from .chunking import chunk_documento, chunk_rows, impronta_frammenti
-from .extract import ChildFile, extract_file
+from .extract import READER_VERSION, ChildFile, UnsupportedFormat, extract_file
 from .lexis import guess_language, stems_text
 from .settings import Settings, get_settings, set_settings
 
@@ -65,6 +65,7 @@ class BuildStats:
     ai: dict[str, Any] = field(default_factory=dict)
     seconds: float = 0.0
     warnings: list[str] = field(default_factory=list)
+    waiting: dict[str, int] = field(default_factory=dict)   # documents without text, by the tool they wait for
 
     def as_dict(self) -> dict[str, Any]:
         d = dict(self.__dict__)
@@ -95,27 +96,49 @@ def _segment(rel: str, kind: str, ext: str, pages: list, s: Settings) -> tuple[l
     return [(o, ps, pe, h, surf, stems_text(surf, lang)) for o, ps, pe, h, surf in rows], lang
 
 
-def _extract_one(path: str, rel: str, kind: str, s: Settings, with_children: bool = True) -> dict[str, Any]:
+def _extract_one(path: str, rel: str, kind: str, s: Settings, depth: int = 0) -> dict[str, Any]:
     ext = PurePosixPath(rel.rpartition("!/")[2] or rel).suffix.lower()
     out: dict[str, Any] = {"rel": rel, "kind": kind, "ext": ext, "pages": [], "chunks": [], "children": [],
-                           "meta": {}, "title": None, "method": None, "warning": None, "error": None, "lang": None}
+                           "meta": {"_lettore": READER_VERSION}, "title": None, "method": None, "warning": None,
+                           "error": None, "lang": None}
     try:
         res = extract_file(Path(path), kind)
+    except UnsupportedFormat as exc:
+        # the reader recognised the file is not what it says, or a variant no reader knows: not retried every build
+        # like an error, read again when the readers change (READER_VERSION)
+        out.update(status="catalog", warning=str(exc)[:500])
+        return out
     except Exception as exc:
         out["status"] = "error"
         out["error"] = f"{type(exc).__name__}: {exc}"[:500]
         return out
-    out.update(method=res.method, title=res.title, warning=res.warning,
-               meta={k: v for k, v in res.meta.items() if isinstance(v, (str, int, float, list, bool))})
+    kind = res.kind or kind  # what the file turned out to be (a signed PDF is a PDF, an unknown file a text...)
+    meta = {k: v for k, v in res.meta.items() if isinstance(v, (str, int, float, list, bool))}
+    meta["_lettore"] = READER_VERSION
+    if res.needs:
+        meta["_manca"] = res.needs  # read again by the first build that has it
+    out.update(kind=kind, method=res.method, title=res.title, warning=res.warning or res.no_text, meta=meta)
     out["pages"] = [(p.page_no, p.text, p.ocr) for p in res.pages]
     if res.text_chars:
         out["chunks"], out["lang"] = _segment(rel, kind, ext, res.pages, s)
-    out["status"] = "extracted" if out["chunks"] else "empty"
-    if with_children:
+    out["status"] = "extracted" if out["chunks"] else "catalog" if res.no_text else "empty"
+    if depth < s.max_children_depth:
         seen: set[str] = set()
         for child in res.children:
-            out["children"].append(_extract_child(rel, child, s, seen))
+            out["children"].append(_extract_child(rel, child, s, seen, depth + 1))
+    elif res.children:
+        out["warning"] = "; ".join(x for x in (out["warning"], "contenuto annidato oltre il limite: solo il primo "
+                                                f"livello ({len(res.children)} file)") if x)
     return out
+
+
+def _temp_name(name: str, ext: str) -> str:
+    """The real file name, made safe for the disk: readers use it (a 'fattura.xml.p7m' says what is inside)."""
+    base = PurePosixPath(name.replace("\\", "/")).name
+    safe = "".join(ch if ch.isalnum() or ch in " .-_()" else "_" for ch in base).strip(" .")
+    if not safe or len(safe) > 120 or not safe.lower().endswith(ext or ""):
+        safe = "child" + (ext or "")
+    return safe
 
 
 def _unique_child_name(name: str, seen: set[str]) -> str:
@@ -137,7 +160,8 @@ def _unique_child_name(name: str, seen: set[str]) -> str:
     return unique
 
 
-def _extract_child(parent_rel: str, child: ChildFile, s: Settings, seen: set[str] | None = None) -> dict[str, Any]:
+def _extract_child(parent_rel: str, child: ChildFile, s: Settings, seen: set[str] | None = None,
+                   depth: int = 1) -> dict[str, Any]:
     name = child.name.replace("\\", "/")
     if seen is not None:
         name = _unique_child_name(name, seen)
@@ -146,12 +170,14 @@ def _extract_child(parent_rel: str, child: ChildFile, s: Settings, seen: set[str
     base: dict[str, Any] = {"rel": rel, "kind": fc.kind, "ext": child.ext, "size": len(child.data or b""),
                             "sha": hashlib.sha256(child.data).hexdigest() if child.data else None}
     if not child.data or not fc.read_content:
-        return base | {"status": "catalog", "pages": [], "chunks": [], "children": [], "meta": {}}
+        why = no_text_reason(child.ext or "") or "contenuto non disponibile (troppo grande, cifrato o illeggibile)"
+        return base | {"status": "catalog", "pages": [], "chunks": [], "children": [], "warning": why,
+                       "meta": {"_lettore": READER_VERSION}}
     work = tempfile.mkdtemp(prefix="indexer_child_")
     try:
-        tmp = Path(work) / ("child" + (child.ext or ""))
+        tmp = Path(work) / _temp_name(name, child.ext)
         tmp.write_bytes(child.data)
-        return base | _extract_one(str(tmp), rel, fc.kind, s, with_children=False)
+        return base | _extract_one(str(tmp), rel, fc.kind, s, depth=depth)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -255,9 +281,12 @@ class Builder:
         if s.ocr and not ocr_langs:
             self.stats.warnings.append("Tesseract OCR non trovato: le pagine scansionate e le immagini restano senza testo")
         from .extract.legacy import find_soffice
+        from .extract.tools import available
 
         if not find_soffice():
             store.set_meta(conn, "libreoffice", None)
+        tools_now = available()
+        store.set_meta(conn, "strumenti", tools_now)
 
         # 1. inventory ------------------------------------------------------------------------------------------
         self.progress(f"Inventario di {self.root} ...")
@@ -269,7 +298,7 @@ class Builder:
         store.set_meta(conn, "exclude", sorted(self.exclude))
         self.stats.files_seen = len(files)
         known = {r["rel_path"]: r for r in conn.execute(
-            "SELECT id, rel_path, size_bytes, mtime, status, surface FROM documents WHERE parent_id IS NULL")}
+            "SELECT id, rel_path, size_bytes, mtime, status, surface, meta_json FROM documents WHERE parent_id IS NULL")}
         seen: set[str] = set()
         todo: list[tuple[str, str, int, float, int | None]] = []
         rechunk: list[int] = []
@@ -277,7 +306,7 @@ class Builder:
             seen.add(rel)
             old = known.get(rel)
             if old is not None and old["size_bytes"] == size and old["mtime"] == _iso(mtime) \
-                    and old["status"] != "error":
+                    and old["status"] != "error" and not _read_again(old, tools_now):
                 if old["status"] == "extracted" and old["surface"] != self.surface:
                     rechunk.append(old["id"])
                 self.stats.unchanged += 1
@@ -285,7 +314,7 @@ class Builder:
             if old is None:
                 self.stats.new += 1
             elif old["size_bytes"] == size and old["mtime"] == _iso(mtime):
-                self.stats.retried += 1   # unchanged, but it failed last time: try again
+                self.stats.retried += 1   # unchanged, but it failed last time or can be read better now
             else:
                 self.stats.changed += 1
             todo.append((full, rel, size, mtime, old["id"] if old is not None else None))
@@ -297,7 +326,8 @@ class Builder:
         conn.commit()
         self.progress(f"{len(files)} file: {self.stats.new} nuovi, {self.stats.changed} modificati, "
                       f"{self.stats.unchanged} invariati, {self.stats.removed} rimossi"
-                      + (f", {self.stats.retried} in errore da ritentare" if self.stats.retried else ""))
+                      + (f", {self.stats.retried} da rileggere (in errore, o ora leggibili)" if self.stats.retried
+                         else ""))
 
         if rechunk:
             self.progress(f"Riframmentazione di {len(rechunk)} documenti (impostazioni cambiate, senza rileggere i file)")
@@ -331,9 +361,12 @@ class Builder:
                 warn = f"file oltre {s.max_file_mb} MB: solo catalogo"
             elif sha is None and fc.read_content:
                 warn = "file non leggibile"
-            self._write(conn, {"rel": rel, "kind": fc.kind, "ext": PurePosixPath(rel).suffix.lower(),
+            ext = PurePosixPath(rel).suffix.lower()
+            self._write(conn, {"rel": rel, "kind": fc.kind, "ext": ext,
                                "status": "catalog" if warn is None else "error", "error": warn, "pages": [],
-                               "chunks": [], "children": [], "meta": {}}, size, mtime, sha, old_id, None)
+                               "warning": no_text_reason(ext) if warn is None else None,
+                               "chunks": [], "children": [], "meta": {"_lettore": READER_VERSION}},
+                        size, mtime, sha, old_id, None)
         conn.commit()
 
         # 4. extraction in a process pool, written in completion order -------------------------------------------
@@ -367,6 +400,12 @@ class Builder:
             seen_top: set[str] = set()
             self._extract_batch(conn, [a for a in again if not (a[1] in seen_top or seen_top.add(a[1]))])
 
+        self.stats.waiting = waiting_for_tools(conn)
+        for tool, n in self.stats.waiting.items():
+            from .extract.tools import missing_text
+
+            self.stats.warnings.append(f"{n} file senza testo: {missing_text(tool)}")
+
         # 5. AI (optional) --------------------------------------------------------------------------------------
         if s.rimandi or s.sintesi:
             from . import arricchisci
@@ -386,6 +425,8 @@ class Builder:
         first_by_sha: dict[str, str] = {}
         for item in to_read:
             sha = item[5]
+            if sha in originals and originals[sha] == item[4]:
+                del originals[sha]  # read again in place: its old record is not an original to point to
             if sha in originals:
                 self._write_duplicate(conn, item, originals[sha])
             elif sha in first_by_sha:
@@ -398,7 +439,7 @@ class Builder:
             return
 
         # small and fast files first, large PDFs (OCR) last: the index becomes useful early
-        unique.sort(key=lambda t: (classify(t[1]).kind in ("pdf", "image"), t[2]))
+        unique.sort(key=lambda t: ({"media": 2, "pdf": 1, "image": 1}.get(classify(t[1]).kind, 0), t[2]))
         workers = s.workers or max(1, (os.cpu_count() or 2) - 1)
         workers = min(workers, len(unique))
         self.progress(f"Lettura di {len(unique)} file con {workers} processi ...")
@@ -584,6 +625,31 @@ def fill_vectors(conn, s: Settings, progress: Callable[[str], None], stats: Buil
     store.set_meta(conn, "vectors_model", s.embed_model)
     progress(f"  {stats.vectors}/{len(todo)} vettori")
     return s
+
+
+def _read_again(old, tools_now: dict[str, bool]) -> bool:
+    """An unchanged document is read again when it has no text (or only part of it) and that can now change: the
+    program it waited for is there, or the readers learned formats since it was read."""
+    if old["status"] not in ("catalog", "empty", "extracted"):
+        return False
+    try:
+        meta = json.loads(old["meta_json"] or "{}")
+    except ValueError:
+        meta = {}
+    manca = meta.get("_manca")
+    if manca and tools_now.get(manca):
+        return True
+    return old["status"] != "extracted" and int(meta.get("_lettore") or 0) < READER_VERSION
+
+
+def waiting_for_tools(conn) -> dict[str, int]:
+    """Documents left without (all their) text, by the missing program or library that would read them."""
+    out: dict[str, int] = {}
+    for (manca, n) in conn.execute(
+            "SELECT json_extract(meta_json, '$._manca') AS m, count(*) FROM documents "
+            "WHERE json_extract(meta_json, '$._manca') IS NOT NULL GROUP BY m"):
+        out[manca] = n
+    return out
 
 
 def _safe_sha(path: str) -> str | None:

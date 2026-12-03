@@ -62,7 +62,9 @@ KINDS: dict[str, tuple[str, ...]] = {
     "foto": ("image",), "fotografie": ("image",), "immagine": ("image",), "immagini": ("image",),
     "bild": ("image",), "bilder": ("image",), "fotos": ("image",), "photos": ("image",), "images": ("image",),
     "scansione": ("pdf", "image"), "scansioni": ("pdf", "image"), "scan": ("pdf", "image"), "scans": ("pdf", "image"),
-    "csv": ("text",), "txt": ("text",), "zip": ("archive",)}
+    "csv": ("text",), "txt": ("text",), "zip": ("archive",), "rar": ("archive",),
+    "dwg": ("cad",), "dxf": ("cad",), "cad": ("cad",), "autocad": ("cad",), "ifc": ("cad",), "bim": ("cad",),
+    "revit": ("cad",)}  # not "audio"/"video": in a building project they are mostly systems, not recordings
 
 _EMPTY = {"ci", "sono", "che", "chi", "con", "per", "nel", "nella", "nelle", "negli", "sul", "sulla", "delle",
           "dei", "degli", "della", "dello", "del", "una", "uno", "gli", "stato", "stata", "mi", "ce",

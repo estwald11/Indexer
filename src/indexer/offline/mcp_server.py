@@ -62,7 +62,7 @@ def build_server(index_path: str | Path):
               percorso_contiene: str | None = None) -> str:
         """Cerca nel testo dei documenti (ricerca ibrida: parole + radici + significato se l'indice ha i vettori).
         Restituisce i frammenti più pertinenti con file, pagine e citazione. Filtri facoltativi: collezione (cartella di
-        primo livello), tipi (pdf, office, mail, text, image, archive), estensione (".xlsx"), data_da/data_a
+        primo livello), tipi (pdf, office, mail, text, image, archive, cad, media), estensione (".xlsx"), data_da/data_a
         (AAAA-MM-GG, sulla data del documento), percorso_contiene (pezzo del percorso)."""
         return _j(idx.cerca(domanda, k=k, collection=collezione, kinds=tipi, ext=estensione, date_from=data_da,
                             date_to=data_a, path_contains=percorso_contiene))

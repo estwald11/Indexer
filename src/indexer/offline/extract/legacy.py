@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -30,7 +31,15 @@ _SOFFICE_CANDIDATES = [
     "/Applications/LibreOffice.app/Contents/MacOS/soffice",
 ]
 
-_TARGET = {".doc": "docx", ".rtf": "docx", ".odt": "docx", ".ppt": "pptx", ".odp": "pptx", ".ods": "xlsx"}
+_WRITER = (".doc", ".dot", ".rtf", ".odt", ".ott", ".fodt", ".sxw", ".wpd", ".wps", ".wri", ".abw", ".hwp", ".lwp",
+           ".cwk", ".pages")
+_CALC = (".ods", ".ots", ".fods", ".sxc", ".xlt", ".xlsb", ".123", ".wk1", ".wks", ".dbf", ".dif", ".slk", ".numbers")
+_IMPRESS = (".ppt", ".pps", ".pot", ".odp", ".otp", ".fodp", ".sxi", ".key")
+_DRAW = (".odg", ".sxd", ".vsd", ".vdx", ".pub")  # drawings and layouts: to PDF, which keeps where the text sits
+_TARGET = {**dict.fromkeys(_WRITER, "docx"), **dict.fromkeys(_CALC, "xlsx"), **dict.fromkeys(_IMPRESS, "pptx"),
+           **dict.fromkeys(_DRAW, "pdf")}
+# packages of XML: without LibreOffice their XML is read directly
+_ZIP_BASED = (".odt", ".ott", ".ods", ".ots", ".odp", ".otp", ".odg", ".sxw", ".sxc", ".sxi", ".sxd")
 _local = threading.local()
 
 
@@ -94,9 +103,26 @@ def extract_legacy(path: Path) -> ExtractResult:
     except UnsupportedFormat:
         if ext == ".doc":
             return _doc_fallback(path)
-        raise
+        if ext == ".rtf":
+            return ExtractResult(method="rtf (senza LibreOffice)", pages=[PageText(1, rtf_to_text(path.read_bytes()))])
+        if ext in _ZIP_BASED:
+            from .containers import extract_zip_xml
+
+            return extract_zip_xml(path, method=f"{ext[1:]} (xml, senza LibreOffice)")
+        if ext in (".fodt", ".fods", ".fodp"):
+            from .containers import xml_text
+
+            return ExtractResult(method=f"{ext[1:]} (xml)", pages=[PageText(1, xml_text(path.read_bytes()))])
+        from . import tools
+
+        return ExtractResult(method=ext[1:], needs="libreoffice", warning=tools.missing_text("libreoffice"))
     try:
-        res = extract_office(out)
+        if target == "pdf":
+            from .pdf import extract_pdf
+
+            res = extract_pdf(out)
+        else:
+            res = extract_office(out)
     finally:
         shutil.rmtree(out.parent, ignore_errors=True)
     res.method = f"{ext[1:]}->{res.method} (libreoffice)"
@@ -190,3 +216,60 @@ def _doc_fallback(path: Path) -> ExtractResult:
     res.warning = "testo estratto senza LibreOffice: impaginazione approssimativa"
     res.pages.append(PageText(1, text))
     return res
+
+
+# --- .rtf senza LibreOffice: le parole di controllo tolte, i gruppi non di testo saltati ------------------------------
+
+_RTF_SKIP = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer", "headerl", "headerr",
+             "footerl", "footerr", "themedata", "colorschememapping", "datastore", "latentstyles", "listtable",
+             "listoverridetable", "rsidtbl", "generator", "xmlnstbl", "mmathPr", "filetbl", "revtbl", "bkmkstart",
+             "bkmkend", "fldinst", "pgdsctbl", "operator", "nonshppict", "blipuid"}
+_RTF_TOKEN = re.compile(r"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|([^\\{}]+)", re.S)
+
+
+def rtf_to_text(raw: bytes) -> str:
+    text = raw.decode("latin-1")
+    m = re.search(r"\\ansicpg(\d+)", text)
+    codepage = f"cp{m.group(1)}" if m else "cp1252"
+    out: list[str] = []
+    stack: list[tuple[bool, int]] = []
+    skip, uc, pending_skip = False, 1, 0
+    for word, arg, hexch, sym, brace, plain in _RTF_TOKEN.findall(text):
+        if brace == "{":
+            stack.append((skip, uc))
+        elif brace == "}":
+            skip, uc = stack.pop() if stack else (False, 1)
+        elif sym:
+            if sym == "*":
+                skip = True
+            elif sym in "\\{}" and not skip:
+                out.append(sym)
+            elif sym == "~" and not skip:
+                out.append(" ")
+            elif sym in "\r\n" and not skip:
+                out.append("\n")
+        elif hexch:
+            if pending_skip:
+                pending_skip -= 1
+            elif not skip:
+                out.append(bytes([int(hexch, 16)]).decode(codepage, "replace"))
+        elif word:
+            if word in _RTF_SKIP:
+                skip = True
+            elif word == "uc":
+                uc = int(arg or 1)
+            elif word == "u" and not skip:
+                n = int(arg or 0)
+                out.append(chr(n + 65536 if n < 0 else n))
+                pending_skip = uc
+            elif word in ("par", "line", "row", "sect", "page") and not skip:
+                out.append("\n")
+            elif word in ("tab", "cell") and not skip:
+                out.append(" | " if word == "cell" else "\t")
+        elif plain:
+            if pending_skip:
+                drop = min(pending_skip, len(plain))
+                plain, pending_skip = plain[drop:], pending_skip - drop
+            if not skip:
+                out.append(plain.replace("\r", "").replace("\n", ""))
+    return "".join(out).strip()

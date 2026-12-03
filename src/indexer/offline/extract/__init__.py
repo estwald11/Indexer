@@ -48,6 +48,9 @@ class ExtractResult:
     meta: dict = field(default_factory=dict)
     children: list[ChildFile] = field(default_factory=list)
     warning: str | None = None
+    kind: str | None = None             # what the file turned out to be, when not what its extension says
+    needs: str | None = None            # the missing program or library (tools.DESCRIZIONI) that would read it
+    no_text: str | None = None          # why a file has no text by nature (a program, a 3D model): catalogue only
 
     @property
     def text_chars(self) -> int:
@@ -62,9 +65,14 @@ class UnsupportedFormat(Exception):
     pass
 
 
+# Raised when what the readers can read changes: documents catalogued or left without text by an older version are
+# read again once (build.py compares it with the `_lettore` a document was read with).
+READER_VERSION = 2
+
+
 def extract_file(path: Path, kind: str) -> ExtractResult:
-    """Extract the text of ``path`` according to its kind (pdf | image | office | mail | text | archive)."""
-    from . import archive, image, mail, office, pdf, text
+    """Extract the text of ``path`` according to its kind (catalog.KINDS). ``other``: what the content says it is."""
+    from . import archive, cad, generic, image, mail, media, office, pdf, signed, text
 
     if kind == "pdf":
         res = pdf.extract_pdf(path)
@@ -77,7 +85,15 @@ def extract_file(path: Path, kind: str) -> ExtractResult:
     elif kind == "text":
         res = text.extract_text(path)
     elif kind == "archive":
-        res = archive.extract_zip(path)
+        res = archive.extract_archive(path)
+    elif kind == "cad":
+        res = cad.extract_cad(path)
+    elif kind == "media":
+        res = media.extract_media(path)
+    elif kind == "signed":
+        res = signed.extract_signed(path)
+    elif kind == "other":
+        res = generic.extract_unknown(path)
     else:
         raise UnsupportedFormat(kind)
     for pg in res.pages:
