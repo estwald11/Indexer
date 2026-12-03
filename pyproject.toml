@@ -45,6 +45,14 @@ llm = ["anthropic"]
 # The agent tools over the Model Context Protocol: `indexer mcp CONFIG`.
 # Below 2: mcp_server.py imports FastMCP, which mcp 2.x renamed to MCPServer.
 mcp = ["mcp>=1.2,<2"]
+# The offline index (indexer.offline): a data folder in, one SQLite index file out, plus the MCP server an
+# agent queries it with. The extraction stack of archivio-core; Tesseract and LibreOffice are optional programs.
+offline = [
+  "pymupdf>=1.26", "pillow>=10", "pytesseract>=0.3.13", "python-docx>=1.1", "openpyxl>=3.1", "xlrd>=2.0",
+  "python-pptx>=1.0", "extract-msg>=0.50", "chardet>=5", "olefile>=0.47", "snowballstemmer>=2.2", "mcp>=1.10,<2",
+]
+# Local semantic vectors for the offline index (ONNX Runtime, multilingual MiniLM downloaded once).
+offline-vectors = ["onnxruntime>=1.18", "tokenizers>=0.19", "huggingface_hub>=0.23", "numpy>=1.26"]
 
 [project.scripts]
 indexer = "indexer.cli:main"
@@ -60,6 +68,12 @@ src = ["src", "tests", "scripts"]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["B008"]
 
+[tool.ruff.lint.per-file-ignores]
+# indexer.offline is ported from archivio-core and kept diffable with it: its 120-column lines, and Italian and German
+# text (typographic quotes, guillemets, "×") in strings and comments, are deliberate.
+"src/indexer/offline/**" = ["E501", "RUF001", "RUF002", "RUF003", "E741", "B905", "RUF005", "RUF007", "SIM105"]
+"tests/test_offline.py" = ["E501", "RUF001"]
+
 [tool.mypy]
 # Left unpinned: mypy then targets the interpreter it runs under. Pinning 3.11
 # breaks type-checking on 3.12+ hosts, where numpy's stubs use the `type` statement.
@@ -68,6 +82,12 @@ strict = true
 packages = ["indexer"]
 mypy_path = "src"
 warn_unreachable = true
+
+# indexer.offline (ported product code around optional C extensions) is linted but not held to --strict typing;
+# the frame (core, config, pipeline, impls, eval) still is.
+[[tool.mypy.overrides]]
+module = ["indexer.offline", "indexer.offline.*"]
+ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -97,5 +117,14 @@ module = [
   "pymupdf4llm",
   "mcp",
   "mcp.*",
+  "pytesseract",
+  "xlrd",
+  "pptx",
+  "chardet",
+  "olefile",
+  "onnxruntime",
+  "tokenizers",
+  "huggingface_hub",
+  "PIL.*",
 ]
 ignore_missing_imports = true
