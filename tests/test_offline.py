@@ -127,6 +127,26 @@ class TestBuild:
         assert st["G02556 Claudiana/schede.zip!/schede/Reflex.txt"] == "extracted"
         assert not any("~$" in k for k in st), "Office lock files are never indexed"
 
+    def test_attachments_with_the_same_name_are_all_indexed(self, tmp_path: Path) -> None:
+        # a forwarded thread carries the inline images of every message: several 'image001.txt' in one mail
+        root = tmp_path / "dati"
+        root.mkdir()
+        m = EmailMessage()
+        m["From"], m["To"], m["Subject"] = "a@example.com", "b@example.com", "Inoltro"
+        m.set_content("Vedi sotto.")
+        for body in (b"Primo allegato: valvola DN50.", b"Secondo allegato: pompa P-101.",
+                     b"Terzo allegato: vaso Reflex."):
+            m.add_attachment(body, maintype="text", subtype="plain", filename="image001.txt")
+        (root / "inoltro.eml").write_bytes(bytes(m))
+        index = tmp_path / "out" / "dati.indice.sqlite"
+        build(root, index, SETTINGS, progress=lambda _m: None)
+        st = _status(index)
+        assert {k: v for k, v in st.items() if "!/" in k} == {
+            "inoltro.eml!/image001.txt": "extracted",
+            "inoltro.eml!/image001 (2).txt": "extracted",
+            "inoltro.eml!/image001 (3).txt": "extracted",
+        }
+
     def test_document_dates_come_from_name_and_mail(self, indexed: tuple[Path, Path]) -> None:
         idx = Index(indexed[1])
         docs = {d["file"]: d for d in idx.trova_documenti(limit=50)["documenti"]}

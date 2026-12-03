@@ -112,13 +112,35 @@ def _extract_one(path: str, rel: str, kind: str, s: Settings, with_children: boo
         out["chunks"], out["lang"] = _segment(rel, kind, ext, res.pages, s)
     out["status"] = "extracted" if out["chunks"] else "empty"
     if with_children:
+        seen: set[str] = set()
         for child in res.children:
-            out["children"].append(_extract_child(rel, child, s))
+            out["children"].append(_extract_child(rel, child, s, seen))
     return out
 
 
-def _extract_child(parent_rel: str, child: ChildFile, s: Settings) -> dict[str, Any]:
+def _unique_child_name(name: str, seen: set[str]) -> str:
+    """The name of an attachment or zip member, made unique within its parent.
+
+    Two attachments of one mail (or two members of one zip) can share a name -- inline images of a forwarded thread,
+    for example, are all 'image001.png' -- but the index keys every document by its path: the second becomes
+    'image001 (2).png', the third 'image001 (3).png'."""
+    if name not in seen:
+        seen.add(name)
+        return name
+    suffix = PurePosixPath(name).suffix
+    stem = name[: len(name) - len(suffix)] if suffix else name
+    n = 2
+    while f"{stem} ({n}){suffix}" in seen:
+        n += 1
+    unique = f"{stem} ({n}){suffix}"
+    seen.add(unique)
+    return unique
+
+
+def _extract_child(parent_rel: str, child: ChildFile, s: Settings, seen: set[str] | None = None) -> dict[str, Any]:
     name = child.name.replace("\\", "/")
+    if seen is not None:
+        name = _unique_child_name(name, seen)
     rel = f"{parent_rel}!/{name}"
     fc = classify(rel)
     base: dict[str, Any] = {"rel": rel, "kind": fc.kind, "ext": child.ext, "size": len(child.data or b""),
