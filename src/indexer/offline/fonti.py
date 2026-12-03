@@ -255,41 +255,104 @@ def anteprima(conn, root: str | None, document_id: int, pagina: int | None, fras
 
 # --- the data of the view --------------------------------------------------------------------------------------------
 
+def _name_key(name: str) -> str:
+    """A file name reduced to lower-case letters and digits: the same name cited with other spaces or signs."""
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+
+def _cited_name(file: str) -> str:
+    """The bare file name of a citation: "[Verbale 12.pdf, p. 2]", "cartella/Verbale 12.pdf" -> "Verbale 12.pdf"."""
+    base = (file or "").strip().strip("[]\"'«»").strip()
+    base = re.sub(r",\s*(p|pp|pag|pagg|pagina|pagine|foglio)\.?\s*[\d\-–, ]+$", "", base, flags=re.I).strip()
+    return base.replace("\\", "/").rpartition("!/")[2].rpartition("/")[2]
+
+
+def risolvi(conn, document_id: Any, file: str = "", pagina: int = 1) -> tuple[int | None, bool]:
+    """(the document a citation means, whether it was found by name). The id is trusted when its file has the
+    cited name (or no name is given); otherwise -- an id from another index, a slip of the model -- the document is
+    found by its name: the one that has the cited page, an extracted one, the latest. A name found nowhere leaves
+    the id as it is."""
+    try:
+        did: int | None = int(document_id) if document_id is not None and str(document_id).strip() else None
+    except (TypeError, ValueError):
+        did = None
+    d = conn.execute("SELECT id, file_name FROM documents WHERE id = ?", (did,)).fetchone() if did else None
+    name = _cited_name(file)
+    key = _name_key(name)
+    if not key or (d is not None and key in (_name_key(d["file_name"]), _name_key(PurePosixPath(d["file_name"]).stem))):
+        return (d["id"] if d is not None else None), False
+    rows = conn.execute("SELECT id, file_name, pages, status FROM documents WHERE lower(file_name) = lower(?)",
+                        (name,)).fetchall()
+    if not rows:
+        rows = [r for r in conn.execute("SELECT id, file_name, pages, status FROM documents")
+                if key in (_name_key(r["file_name"]), _name_key(PurePosixPath(r["file_name"]).stem))]
+    if not rows:
+        return (d["id"] if d is not None else None), False
+    best = max(rows, key=lambda r: ((r["pages"] or 0) >= pagina, r["status"] == "extracted", r["id"]))
+    return best["id"], True
+
+
+def citazioni(conn, fonti: list[Any]) -> list[dict]:
+    """The citations as plain dicts, each with the document it means (risolvi) and `corretto` if found by name."""
+    out = []
+    for raw in fonti[:MAX_FONTI]:
+        f = raw.model_dump() if hasattr(raw, "model_dump") else dict(raw)
+        pagina = max(1, int(f.get("pagina") or 1))
+        did, corretto = risolvi(conn, f.get("document_id"), f.get("file") or "", pagina)
+        out.append({"document_id": did, "id_dato": f.get("document_id"), "corretto": corretto, "pagina": pagina,
+                    "file": f.get("file") or "", "frase": (f.get("frase") or "").strip(),
+                    "contesto": (f.get("contesto") or "").strip()})
+    return out
+
+
 def dati_vista(conn, fonti: list[Any]) -> dict:
     """The citations grouped by document, numbered in the order of the first citation, each with its pages and the
     phrase to highlight."""
-    docs: dict[int, dict] = {}
-    for raw in fonti[:MAX_FONTI]:
-        f = raw.model_dump() if hasattr(raw, "model_dump") else dict(raw)
-        try:
-            did = int(f["document_id"])
-        except (KeyError, TypeError, ValueError):
-            continue
+    docs: dict[Any, dict] = {}
+    corretti = []
+    for f in citazioni(conn, fonti):
+        did = f["document_id"]
+        if did is None:
+            did = f"? {f['file'] or f['id_dato']}"
+        if f["corretto"]:
+            corretti.append(f)
         if did not in docs:
             d = conn.execute("SELECT id, rel_path, file_name, kind, pages, collection, status FROM documents "
-                             "WHERE id = ?", (did,)).fetchone()
-            docs[did] = {"n": len(docs) + 1, "document_id": did, "accessibile": d is not None, "passaggi": []}
+                             "WHERE id = ?", (f["document_id"],)).fetchone() if f["document_id"] else None
+            docs[did] = {"n": len(docs) + 1, "document_id": f["document_id"] or f["id_dato"],
+                         "accessibile": d is not None, "passaggi": []}
+            if d is None and f["file"]:
+                docs[did]["file_name"] = _cited_name(f["file"])
             if d is not None:
                 contenitore, dentro, _ = d["rel_path"].rpartition("!/")
                 # an attachment or archive member says where it is ("in offerta.eml"); a file, its folder
                 cartella = f"in {contenitore}" if dentro else d["rel_path"].rpartition("/")[0]
                 docs[did].update(file_name=d["file_name"], percorso=d["rel_path"], cartella=cartella,
                                  pagine_totali=d["pages"], tipo=d["kind"])
-        pagina = int(f.get("pagina") or 1)
-        frase = (f.get("frase") or "").strip()
+        pagina, frase = f["pagina"], f["frase"]
         if not any(p["pagina"] == pagina and p["frase"] == frase for p in docs[did]["passaggi"]):
-            docs[did]["passaggi"].append({"pagina": pagina, "frase": frase,
-                                          "contesto": (f.get("contesto") or "").strip()})
-    return {"fonti": list(docs.values())}
+            docs[did]["passaggi"].append({"pagina": pagina, "frase": frase, "contesto": f["contesto"]})
+    return {"fonti": list(docs.values()), "corretti": [
+        {"id_dato": c["id_dato"], "file": c["file"], "document_id": c["document_id"]} for c in corretti]}
+
+
+def note_corretti(d: dict) -> str:
+    """For the model: the ids that were not the cited file's, so it does not reuse them."""
+    if not d.get("corretti"):
+        return ""
+    righe = [f"- {c['file']}: document_id {c['id_dato']} non è questo file in questo indice; è il {c['document_id']}"
+             for c in d["corretti"]]
+    return ("\nCorretti dal nome del file (usa i document_id dei risultati di `cerca` e `leggi_documento` di questo "
+            "stesso server: gli id di altri server o archivi sono diversi):\n" + "\n".join(righe))
 
 
 def riepilogo(d: dict) -> str:
     righe = []
     for doc in d["fonti"]:
         if not doc["accessibile"]:
-            righe.append(f"{doc['n']}. documento {doc['document_id']}: non è nell'indice")
+            righe.append(f"{doc['n']}. documento {doc['document_id']}: non è in questo indice")
             continue
         pagine = ", ".join(f"p. {p['pagina']}" for p in doc["passaggi"])
         righe.append(f"{doc['n']}. {doc['percorso']} ({pagine})")
     return (f"Fonti mostrate all'utente sotto la risposta ({len(d['fonti'])} documenti; al clic su una pagina vede "
-            "il passaggio evidenziato):\n" + "\n".join(righe))
+            "il passaggio evidenziato):\n" + "\n".join(righe) + note_corretti(d))

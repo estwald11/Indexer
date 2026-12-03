@@ -9,6 +9,8 @@
   È la vista (MCP Apps, risorsa ui://indice/fonti.html) dello strumento mostra_fonti del server MCP dell'indice: gira in
   un iframe senza rete, i dati arrivano dall'host (ui/notifications/tool-result) e le pagine si chiedono con lo strumento
   anteprima_fonte (tools/call, solo per la vista). Il server la costruisce in indexer/offline/fonti.py.
+  Aperta da sola nel browser (i link delle citazioni, /fonte?doc=…&p=…&q=…, serviti su 127.0.0.1 da fonti_web.py) fa
+  le stesse richieste a /api/vista e /api/anteprima dello stesso server.
 -->
 <style>
 :root {
@@ -23,6 +25,12 @@
 html, body { margin: 0; background: var(--bg); color: var(--fg);
   font: 13.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
 .wrap { padding: 12px 16px 14px; }
+.sola, .sola body { background: var(--surface); min-height: 100%; }
+.sola .vh .t { visibility: hidden; }  /* il nome del file è già nell'intestazione */
+.sola .wrap { max-width: 1040px; margin: 0 auto; padding: 22px 16px 40px; }
+.sola .docprev { max-height: none; }
+.testa h1 { font-size: 19px; font-weight: 650; margin: 0 0 2px; overflow-wrap: anywhere; }
+.testa .crumb { margin-bottom: 14px; }
 .sh { color: var(--faint); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 6px; }
 button { font: inherit; font-size: 12.5px; color: var(--accent); background: transparent; border: 1px solid var(--line);
   border-radius: 6px; padding: 3px 9px; cursor: pointer; white-space: nowrap; }
@@ -81,6 +89,9 @@ ol.fonti > li.on { background: var(--surface); }
 (() => {
   "use strict";
   const app = document.getElementById("app");
+  // aperta da sola (il link di una citazione nel testo della risposta): niente host, le richieste vanno al server
+  const SOLA = window.parent === window;
+  if (SOLA) document.documentElement.classList.add("sola");
   let stato = null;      // {fonti: [...]}
   let sel = null;        // {doc, passo}: la citazione aperta
   let vista = null;      // anteprima caricata: risultato di anteprima_fonte
@@ -103,7 +114,7 @@ ol.fonti > li.on { background: var(--surface); }
       setTimeout(() => { if (inAttesa.delete(id)) ko(new Error("l'host non risponde")); }, 90000);
     });
   }
-  function notifica(method, params) { invia({ jsonrpc: "2.0", method, params: params || {} }); }
+  function notifica(method, params) { if (!SOLA) invia({ jsonrpc: "2.0", method, params: params || {} }); }
 
   window.addEventListener("message", (ev) => {
     if (ev.source !== window.parent) return;
@@ -134,7 +145,18 @@ ol.fonti > li.on { background: var(--surface); }
   }
 
   // --- strumenti: attraverso l'host ----------------------------------------------------------------------------------
+  async function api(percorso, a) {
+    const q = new URLSearchParams();
+    Object.entries(a).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") q.set(k, v); });
+    const r = await fetch(percorso + "?" + q.toString(), { credentials: "same-origin" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || ("errore " + r.status));
+    return j;
+  }
+
   async function strumento(name, args) {
+    if (SOLA) return { structuredContent: await api("/api/anteprima", { doc: args.document_id, p: args.pagina,
+      q: args.frase, c: args.contesto }) };
     const r = await richiesta("tools/call", { name, arguments: args });
     if (r && r.isError) {
       const t = (r.content || []).map((c) => c.text || "").join(" ");
@@ -251,17 +273,28 @@ ol.fonti > li.on { background: var(--surface); }
   function disegna() {
     if (!stato) return;
     const n = stato.fonti.length;
-    app.innerHTML = `<div class="sh">Fonti · ${n} document${n === 1 ? "o" : "i"}</div>
-      ${errore ? `<div class="errore">${esc(errore)}</div>` : ""}
-      <ol class="fonti">${elenco()}</ol>${viewer()}`;
+    const f0 = stato.fonti[0];
+    // da sola (il link di una citazione) la pagina è di un documento: il suo nome e dove sta, al posto dell'elenco
+    const testa = SOLA && n === 1 && f0.accessibile
+      ? `<div class="testa"><h1>${esc(f0.file_name)}</h1><div class="crumb">${esc(f0.percorso)}</div></div>`
+      : `<div class="sh">Fonti · ${n} document${n === 1 ? "o" : "i"}</div><ol class="fonti">${elenco()}</ol>`;
+    app.innerHTML = `${errore ? `<div class="errore">${esc(errore)}</div>` : ""}${testa}${viewer()}`;
     if (vista && vista.citata && vista.segnati) {
       vista.segnati.forEach((b) => { const el = app.querySelector(`.docprev [data-b="${b}"]`); if (el) el.classList.add("hl"); });
       const box = app.querySelector(".docprev"), mk = app.querySelector(".docprev .hl");
       if (box && mk) box.scrollTop = Math.max(0, mk.offsetTop - box.offsetTop - box.clientHeight / 3);
     }
     const img = app.querySelector(".pagina img");
-    if (img && !img.complete) img.addEventListener("load", misura, { once: true });
+    if (img && !img.complete) img.addEventListener("load", () => { misura(); scorri(); }, { once: true });
+    else scorri();
     misura();
+  }
+
+  function scorri() {
+    // da sola, la pagina del browser scorre fino al passaggio; nella conversazione l'altezza la decide l'host
+    const b = SOLA && app.querySelector(".hlbox, .docprev .hl");
+    if (b && b.getBoundingClientRect().bottom < window.innerHeight) return;  // già in vista: la pagina resta in cima
+    if (b) b.scrollIntoView({ block: "center" });
   }
 
 
@@ -285,7 +318,16 @@ ol.fonti > li.on { background: var(--surface); }
 
   // --- avvio ----------------------------------------------------------------------------------------------------------
   if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
-  richiesta("ui/initialize", {
+  if (SOLA) {
+    const u = new URLSearchParams(location.search);
+    api("/api/vista", { doc: u.get("doc"), p: u.get("p"), q: u.get("q"), c: u.get("c"), file: u.get("file") })
+      .then((d) => {
+        const f = (d.fonti || [])[0];
+        if (f && f.file_name) document.title = f.file_name + (u.get("p") ? ", p. " + u.get("p") : "") + " · Fonte";
+        mostra({ structuredContent: d });
+      })
+      .catch((e) => { app.innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; });
+  } else richiesta("ui/initialize", {
     protocolVersion: "2025-06-18",
     appInfo: { name: "indice-fonti", version: "1.0.0" },
     clientInfo: { name: "indice-fonti", version: "1.0.0" },

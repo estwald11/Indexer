@@ -270,9 +270,87 @@ class TestServer:
 
         tools, res, listed, shown, page = asyncio.run(run())
         assert tools["mostra_fonti"].meta["ui"]["resourceUri"] == VISTA_FONTI
+        assert "link_fonti" in tools and not (tools["link_fonti"].meta or {}).get("ui")
         assert tools["anteprima_fonte"].meta["ui"]["visibility"] == ["app"]
         assert any(str(r.uri) == VISTA_FONTI and r.mimeType == MIME_APP for r in listed)
         assert res[0].mime_type == MIME_APP and "ui/notifications/tool-result" in res[0].content
         assert shown.structuredContent["fonti"][0]["file_name"] == "verbale_12.pdf"
         assert "verbali/verbale_12.pdf (p. 2)" in shown.content[0].text
         assert page.structuredContent["riquadri"] and page.structuredContent["come"] == "quote"
+
+
+class TestIdDalNome:
+    def test_a_wrong_id_is_corrected_by_the_file_name(self, indice: Path) -> None:
+        conn = _conn(indice)
+        v, r = _id(conn, "verbali/verbale_12.pdf"), _id(conn, "relazione.docx")
+        assert F.risolvi(conn, v, "verbale_12.pdf", 2) == (v, False)
+        assert F.risolvi(conn, v, "[verbale_12.pdf, p. 2]", 2) == (v, False)
+        assert F.risolvi(conn, r, "verbale_12.pdf", 2) == (v, True)       # an id of another index
+        assert F.risolvi(conn, 999999, "Verbale 12.PDF", 2) == (v, True)  # spaces and case
+        assert F.risolvi(conn, None, "relazione", 1) == (r, True)         # without the extension
+        assert F.risolvi(conn, r, "", 1) == (r, False)                    # no name: the id
+        assert F.risolvi(conn, r, "non_esiste.pdf", 1) == (r, False)      # a name found nowhere: the id
+        d = F.dati_vista(conn, [{"document_id": r, "file": "verbale_12.pdf", "pagina": 2}])
+        assert d["fonti"][0]["file_name"] == "verbale_12.pdf"
+        assert "non è questo file" in F.riepilogo(d)
+
+
+class TestLink:
+    def _web(self, indice: Path):
+        from indexer.offline.fonti_web import FontiWeb
+        from indexer.offline.search import Index
+
+        return FontiWeb(Index(indice), "<html>vista</html>")
+
+    def test_links_numbered_by_document_with_a_list(self, indice: Path) -> None:
+        conn = _conn(indice)
+        v, r = _id(conn, "verbali/verbale_12.pdf"), _id(conn, "relazione.docx")
+        web = self._web(indice)
+        try:
+            out = web.link_fonti([{"document_id": v, "pagina": 2, "frase": "penale (giornaliera) resta"},
+                                  {"document_id": r, "pagina": 1, "frase": "pompa di calore"},
+                                  {"document_id": v, "pagina": 1, "frase": "Verbale di riunione"},
+                                  {"document_id": 999999, "file": "sparito.pdf", "pagina": 1}])
+        finally:
+            web.ferma()
+        c = out["citazioni"]
+        assert c[0]["markdown"].startswith("[1 · p. 2](http://127.0.0.1:") and c[1]["markdown"].startswith("[2](")
+        assert c[2]["markdown"].startswith("[1 · p. 1](") and "errore" in c[3]
+        url = c[0]["markdown"].split("](", 1)[1][:-1]
+        assert "(" not in url and ")" not in url and " " not in url and "q=penale%20%28giornaliera%29" in url
+        assert out["fonti"].startswith("**Fonti**\n1. [verbale\\_12.pdf](http://127.0.0.1:")
+        assert "\n2. [relazione.docx](" in out["fonti"]
+
+    def test_the_page_and_its_api(self, indice: Path) -> None:
+        import http.client
+
+        conn = _conn(indice)
+        v = _id(conn, "verbali/verbale_12.pdf")
+        web = self._web(indice)
+        try:
+            porta = web.avvia()
+
+            def get(path: str, host: str | None = None):
+                c = http.client.HTTPConnection("127.0.0.1", porta, timeout=30)
+                c.request("GET", path, headers={"Host": host or f"127.0.0.1:{porta}"})
+                r = c.getresponse()
+                return r.status, r.getheader("Content-Type"), r.read()
+
+            st, ct, body = get(f"/fonte?doc={v}&p=2&q=penale")
+            assert st == 200 and ct.startswith("text/html") and body == b"<html>vista</html>"
+            st, _, body = get(f"/api/vista?doc={v}&p=2&q=penale%20giornaliera")
+            assert st == 200 and json.loads(body)["fonti"][0]["passaggi"][0]["frase"] == "penale giornaliera"
+            st, _, body = get(f"/api/anteprima?doc={v}&p=2&q=La%20penale%20giornaliera%20resta%20di%20250%20euro")
+            a = json.loads(body)
+            assert st == 200 and a["tipo"] == "pdf" and a["riquadri"] and a["come"] == "quote"
+            assert get("/api/anteprima?doc=999999&p=1")[0] == 404
+            assert get(f"/fonte?doc={v}", host="attacker.example")[0] == 403  # a name rebound to 127.0.0.1
+            assert get("/altro")[0] == 404
+        finally:
+            web.ferma()
+
+    def test_the_port_of_an_index_stays_the_same(self, indice: Path) -> None:
+        from indexer.offline.fonti_web import PORTA_BASE, PORTE, porta_preferita
+
+        assert porta_preferita(indice) == porta_preferita(str(indice))
+        assert PORTA_BASE <= porta_preferita(indice) < PORTA_BASE + PORTE

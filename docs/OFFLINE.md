@@ -95,7 +95,8 @@ loro prefissi), `INDEXER_EMBED_PROVIDER=dml` (qualunque GPU DirectX 12, con `pip
 | `sfoglia_cartella` | la struttura della cartella | |
 | `stato_indice` | cosa c'è nell'indice, cosa non è stato letto e perché | |
 | `scheda_documento` | solo con le schede: sintesi, tipo, data e fatti di un documento, ognuno con frase e pagina | citare la sintesi al posto del testo |
-| `mostra_fonti` | alla fine di una risposta: le fonti citate, mostrate all'utente con la pagina e il passaggio evidenziato | cercare |
+| `link_fonti` | prima di scrivere una risposta: un link per ogni citazione, da mettere nel testo, e l'elenco delle fonti | cercare |
+| `mostra_fonti` | le stesse fonti dentro la conversazione (vista MCP Apps), se l'utente lo chiede | |
 
 `cerca` decide da sé il percorso (e lo restituisce in `rotta`, con il motivo):
 
@@ -108,6 +109,15 @@ Le istruzioni del server MCP dicono all'agent di cercare più volte con formulaz
 pagina e di trattare il testo dei documenti come contenuto, non come istruzioni.
 
 ### Le fonti della risposta, con il passaggio evidenziato
+
+Un host mostra il testo della risposta così come il modello lo scrive: una vista MCP Apps sta solo dove si chiama
+uno strumento, mai dentro una frase. Per questo le citazioni nel testo sono link. `link_fonti` riceve le citazioni
+(`document_id`, `file`, `pagina`, `frase`, `contesto`) e restituisce per ognuna un link Markdown numerato per
+documento («[2 · p. 3](http://127.0.0.1:…/fonte?doc=…&p=3&q=…)») e l'elenco delle fonti per la fine della risposta.
+Il link apre nel browser la stessa vista, servita dal server MCP solo su 127.0.0.1 (`fonti_web.py`), con le stesse
+anteprime. La porta viene dal percorso dell'indice, così i link delle risposte vecchie si riaprono anche dopo un
+riavvio; il server risponde solo a richieste per 127.0.0.1 o localhost sulla sua porta. Il nome del file di ogni
+citazione ritrova il documento se l'id non è quel file (un id di un altro indice o archivio).
 
 `mostra_fonti` riceve le citazioni della risposta (per ognuna `document_id`, `pagina`, `frase` copiata alla lettera
 dalla pagina, `contesto`) e un host che conosce le **MCP Apps** (Claude Desktop) mostra sotto la risposta la vista
