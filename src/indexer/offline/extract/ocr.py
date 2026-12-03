@@ -70,8 +70,9 @@ def available() -> bool:
     return bool(tesseract_cmd() and languages())
 
 
-def ocr_image(img: Image.Image) -> tuple[str, float | None]:
-    """(text, mean confidence 0-100) of an image."""
+def ocr_data(img: Image.Image) -> tuple[dict, tuple[int, int]]:
+    """Tesseract's words with their boxes (image_to_data) and the size of the image they refer to. The same
+    settings as the index: the sources view finds on the page the words the index read."""
     import pytesseract
     from pytesseract import Output
 
@@ -88,7 +89,12 @@ def ocr_image(img: Image.Image) -> tuple[str, float | None]:
     if longest > s.ocr_max_side_px:
         scale = s.ocr_max_side_px / longest
         img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), Image.LANCZOS)
-    data = pytesseract.image_to_data(img, lang=langs, output_type=Output.DICT, config="--psm 3")
+    return pytesseract.image_to_data(img, lang=langs, output_type=Output.DICT, config="--psm 3"), img.size
+
+
+def ocr_image(img: Image.Image) -> tuple[str, float | None]:
+    """(text, mean confidence 0-100) of an image."""
+    data, _ = ocr_data(img)
 
     lines: dict[tuple[int, int, int], list[str]] = {}
     confs: list[float] = []

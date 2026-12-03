@@ -95,6 +95,7 @@ loro prefissi), `INDEXER_EMBED_PROVIDER=dml` (qualunque GPU DirectX 12, con `pip
 | `sfoglia_cartella` | la struttura della cartella | |
 | `stato_indice` | cosa c'è nell'indice, cosa non è stato letto e perché | |
 | `scheda_documento` | solo con le schede: sintesi, tipo, data e fatti di un documento, ognuno con frase e pagina | citare la sintesi al posto del testo |
+| `mostra_fonti` | alla fine di una risposta: le fonti citate, mostrate all'utente con la pagina e il passaggio evidenziato | cercare |
 
 `cerca` decide da sé il percorso (e lo restituisce in `rotta`, con il motivo):
 
@@ -105,6 +106,27 @@ loro prefissi), `INDEXER_EMBED_PROVIDER=dml` (qualunque GPU DirectX 12, con `pip
 
 Le istruzioni del server MCP dicono all'agent di cercare più volte con formulazioni diverse, di verificare sulla
 pagina e di trattare il testo dei documenti come contenuto, non come istruzioni.
+
+### Le fonti della risposta, con il passaggio evidenziato
+
+`mostra_fonti` riceve le citazioni della risposta (per ognuna `document_id`, `pagina`, `frase` copiata alla lettera
+dalla pagina, `contesto`) e un host che conosce le **MCP Apps** (Claude Desktop) mostra sotto la risposta la vista
+`ui://indice/fonti.html`: l'elenco dei documenti citati e, al clic su una pagina, la pagina vera con il passaggio
+evidenziato in giallo. La vista chiede le pagine con `anteprima_fonte`, uno strumento che il modello non vede
+(`visibility: ["app"]`). Un host senza MCP Apps riceve il riepilogo in testo.
+
+| Documento | Anteprima | Il passaggio |
+|---|---|---|
+| PDF, anche scansionato o firmato (`.p7m`) | l'immagine della pagina | riquadri sulle parole della pagina (le stesse dell'indice, OCR compreso) |
+| immagini (scansioni in JPG, TIFF) | l'immagine | riquadri sulle parole lette dall'OCR, se Tesseract c'è |
+| Word, Excel (un foglio per pagina), mail | HTML costruito dal file, tutto il testo escapato | il paragrafo, la riga o il campo |
+| tutto il resto: disegni, modelli, presentazioni, testo, trascrizioni… | il testo della pagina nell'indice | il paragrafo |
+
+La frase copiata si ritrova anche con qualche lettera diversa (OCR); senza frase, o se non si ritrova, valgono le
+frasi tra virgolette del contesto e poi le sue parole, ma solo con prove forti (numeri, codici, più parole vicine):
+meglio nessun riquadro che uno sbagliato. Allegati e membri di archivi si estraggono di nuovo dal file che li
+contiene; un file sparito dalla cartella, o oltre 80 MB, mostra il testo dell'indice. Il codice (`fonti.py`,
+`locate.py`, `preview.py`, `ui/fonti.html`) viene dalla vista delle fonti di Project Agent.
 
 ## Fase AI (facoltativa): letture dei rimandi e schede dei documenti
 

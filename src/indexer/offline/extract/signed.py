@@ -140,9 +140,8 @@ def _kind_of_bytes(name: str, data: bytes) -> str:
     return kind
 
 
-def extract_signed(path: Path) -> ExtractResult:
-    from . import extract_file
-
+def signed_content(path: Path) -> tuple[bytes, list[str], str]:
+    """(the signed document, the signatures, its name without the signature extensions)."""
     ext = path.suffix.lower()
     raw = path.read_bytes()
     name = path.name
@@ -152,7 +151,14 @@ def extract_signed(path: Path) -> ExtractResult:
     elif ext == ".tsd":
         raw = _from_tsd(_der(raw))
     content, signatures = unwrap_cms(raw)
-    inner_name = _inner_name(name)
+    return content, signatures, _inner_name(name)
+
+
+def extract_signed(path: Path) -> ExtractResult:
+    from . import extract_file
+
+    ext = path.suffix.lower()
+    content, signatures, inner_name = signed_content(path)
     kind = _kind_of_bytes(inner_name, content)
     suffix = Path(inner_name).suffix if Path(inner_name).suffix else ""
     with tempfile.TemporaryDirectory(prefix="indexer_p7m_") as work:
